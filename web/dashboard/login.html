@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Masuk · Payment Aggregator Monitoring</title>
+    <link rel="stylesheet" href="/dashboard/app.css" />
+  </head>
+  <body class="login-page">
+    <main class="login-card">
+      <div class="brand">
+        <strong>Payment Aggregator</strong>
+        <span class="muted">Monitoring</span>
+      </div>
+      <h1>Masuk</h1>
+      <form id="login-form" novalidate>
+        <label>
+          Username
+          <input name="username" autocomplete="username" required autofocus />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <p id="login-error" class="login-error" role="alert"></p>
+        <button type="submit">Masuk</button>
+      </form>
+    </main>
+    <script type="module" src="/dashboard/js/login.js"></script>
+  </body>
+</html>

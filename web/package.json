@@ -1,0 +1,9 @@
+{
+  "name": "payment-aggregator-web-tests",
+  "private": true,
+  "type": "module",
+  "description": "Unit tests for the embedded dashboard modules (no build step; the Go binary serves the files).",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

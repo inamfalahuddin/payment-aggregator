@@ -1,0 +1,23 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: dev
+    volumes:
+      - .:/src
+      - go_mod_cache:/go/pkg/mod
+    command: ["air", "-c", ".air.toml"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: dev
+    volumes:
+      - .:/src
+      - go_mod_cache:/go/pkg/mod
+    command: ["air", "-c", ".air.worker.toml"]
+
+volumes:
+  go_mod_cache:

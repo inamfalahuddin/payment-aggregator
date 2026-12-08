@@ -1,0 +1,515 @@
+openapi: 3.0.3
+info:
+  title: Payment Gateway Aggregator API
+  version: 1.0.0
+  description: |
+    High-throughput Payment Gateway Aggregator (Go Fiber + PostgreSQL + Redis + NATS JetStream).
+
+    ### Autentikasi Merchant (`/v1/payments/*`, `/v1/reports/*`)
+    Setiap request ke endpoint merchant wajib menyertakan header:
+    - `X-API-Key`: API Key merchant
+    - `X-Timestamp`: Unix epoch detik (skew maks ±300 detik)
+    - `X-Nonce`: UUID unik per request (anti-replay)
+    - `X-Signature`: Hex lowercase `HMAC-SHA256(secret, METHOD:PATH:X-Timestamp:X-Nonce:SHA256(RAW_BODY))`
+    - `Idempotency-Key`: Wajib untuk semua request `POST`
+
+    Endpoint operasional (`/healthz`, `/readyz`, `/metrics`) dan ops (`/v1/{vendor}/circuit`) dapat langsung diuji dari Swagger UI.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker / Development Server
+tags:
+  - name: Operational
+    description: Health probes & Prometheus metrics
+  - name: Payments
+    description: Create, query, cancel, and refund payments
+  - name: Reports
+    description: Monthly and quarterly aggregation reports (Read Replica)
+  - name: Webhooks
+    description: Inbound payment callbacks from Xendit, DOKU, Midtrans & Manjo
+  - name: Internal Ops
+    description: Circuit breaker manual control (Internal CIDR + Admin Role)
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    TimestampAuth:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+    NonceAuth:
+      type: apiKey
+      in: header
+      name: X-Nonce
+    SignatureAuth:
+      type: apiKey
+      in: header
+      name: X-Signature
+    AdminRoleAuth:
+      type: apiKey
+      in: header
+      name: X-Admin-Role
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: invalid JSON payload
+            request_id:
+              type: string
+              example: req_0193a1b2-7c4d-7e8f
+    CreatePaymentRequest:
+      type: object
+      required: [order_id, amount, channel]
+      properties:
+        order_id:
+          type: string
+          example: ord_20261204_001
+        amount:
+          type: integer
+          format: int64
+          example: 150000
+        currency:
+          type: string
+          default: IDR
+          example: IDR
+        channel:
+          type: string
+          example: VA_BCA
+        preferred_vendor:
+          type: string
+          enum: [XENDIT, DOKU, MIDTRANS, MANJO]
+          example: XENDIT
+        customer:
+          type: object
+          properties:
+            name:
+              type: string
+              example: Budi Santoso
+            email:
+              type: string
+              example: budi@example.com
+    Transaction:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_id:
+          type: string
+          example: mrc_01J9X
+        order_id:
+          type: string
+          example: ord_20261204_001
+        vendor_code:
+          type: string
+          example: XENDIT
+        vendor_ref_id:
+          type: string
+          example: xnd_12345
+        channel:
+          type: string
+          example: VA_BCA
+        amount:
+          type: integer
+          format: int64
+          example: 150000
+        fee_amount:
+          type: integer
+          format: int64
+          example: 4000
+        refunded_amount:
+          type: integer
+          format: int64
+          example: 0
+        currency:
+          type: string
+          example: IDR
+        status:
+          type: string
+          enum: [PENDING, PENDING_AMBIGUOUS, SUCCESS, FAILED, EXPIRED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED]
+        payment_code:
+          type: string
+          example: "880812345678"
+        created_at:
+          type: string
+          format: date-time
+    RefundRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          example: 50000
+        reason:
+          type: string
+          example: customer_request
+    CircuitControlRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [FORCE_OPEN, RESET]
+          example: FORCE_OPEN
+
+paths:
+  /healthz:
+    get:
+      tags: [Operational]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service is alive
+        "503":
+          description: Service is shutting down
+  /readyz:
+    get:
+      tags: [Operational]
+      summary: Readiness probe (DB, Redis, NATS)
+      responses:
+        "200":
+          description: All dependencies are ready
+        "503":
+          description: Dependency unavailable
+  /metrics:
+    get:
+      tags: [Operational]
+      summary: Prometheus metrics endpoint
+      responses:
+        "200":
+          description: Prometheus text exposition format
+
+  /v1/payments:
+    post:
+      tags: [Payments]
+      summary: Create a new payment transaction
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+          example: idem_20261204_001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequest"
+      responses:
+        "202":
+          description: Payment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized / invalid HMAC signature
+        "409":
+          description: Replay detected or idempotency in progress
+        "422":
+          description: Idempotency conflict (different payload)
+    get:
+      tags: [Payments]
+      summary: List merchant transactions (keyset pagination)
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Paginated list of transactions
+
+  /v1/payments/{id}:
+    get:
+      tags: [Payments]
+      summary: Get transaction detail by UUIDv7
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Transaction detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "404":
+          description: Not found
+
+  /v1/payments/{id}/cancel:
+    post:
+      tags: [Payments]
+      summary: Cancel a PENDING payment
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Payment cancelled
+        "409":
+          description: Invalid state transition
+
+  /v1/payments/{id}/refunds:
+    post:
+      tags: [Payments]
+      summary: Full or partial refund
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefundRequest"
+      responses:
+        "200":
+          description: Refund processed
+
+  /v1/reports/monthly:
+    get:
+      tags: [Reports]
+      summary: Monthly GMV & fee aggregation report
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: year
+          in: query
+          schema:
+            type: integer
+            example: 2026
+        - name: month
+          in: query
+          schema:
+            type: integer
+            example: 12
+      responses:
+        "200":
+          description: Monthly report rows
+
+  /v1/reports/quarterly:
+    get:
+      tags: [Reports]
+      summary: Quarterly GMV & fee aggregation report
+      security:
+        - ApiKeyAuth: []
+          TimestampAuth: []
+          NonceAuth: []
+          SignatureAuth: []
+      parameters:
+        - name: year
+          in: query
+          schema:
+            type: integer
+            example: 2026
+        - name: quarter
+          in: query
+          schema:
+            type: integer
+            example: 4
+      responses:
+        "200":
+          description: Quarterly report rows
+
+  /v1/xendit/webhook:
+    post:
+      tags: [Webhooks]
+      summary: Receive Xendit asynchronous callback
+      parameters:
+        - name: x-callback-token
+          in: header
+          description: Required for Xendit webhooks
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+            example:
+              id: xnd_12345
+              external_id: ord_20261204_001
+              status: PAID
+              amount: 150000
+      responses:
+        "200":
+          description: Webhook accepted
+        "401":
+          description: Invalid vendor signature/token
+
+  /v1/doku/webhook:
+    post:
+      tags: [Webhooks]
+      summary: Receive DOKU asynchronous callback
+      description: The Signature header is an HMAC over the request target /v1/doku/webhook, so this path must not change.
+      parameters:
+        - name: Client-Id
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Request-Id
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Request-Timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Webhook accepted
+        "401":
+          description: Invalid DOKU signature
+
+  /v1/midtrans/webhook:
+    post:
+      tags: [Webhooks]
+      summary: Receive Midtrans HTTP notification
+      description: Currently always rejected with 401 because signature_key verification (SHA512 of order_id + status_code + gross_amount + server_key) is not implemented yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Notification accepted
+        "401":
+          description: Signature verification not available or invalid
+
+  /v1/manjo/webhook:
+    post:
+      tags: [Webhooks]
+      summary: Receive Manjo SNAP notify
+      description: Currently always rejected with 401 because Manjo's notify token verification is not implemented yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Notification accepted
+        "401":
+          description: Signature verification not available or invalid
+
+  /v1/{vendor}/circuit:
+    post:
+      tags: [Internal Ops]
+      summary: Manual circuit breaker control
+      security:
+        - AdminRoleAuth: []
+      parameters:
+        - name: vendor
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [xendit, doku, midtrans, manjo]
+          example: doku
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CircuitControlRequest"
+      responses:
+        "200":
+          description: Circuit breaker state updated
+        "403":
+          description: Forbidden (IP or role not allowed)

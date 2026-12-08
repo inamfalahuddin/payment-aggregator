@@ -1,0 +1,142 @@
+package nonsnap
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"time"
+
+	"payment-aggregator/internal/domain"
+	"payment-aggregator/internal/security"
+
+	"github.com/bytedance/sonic"
+)
+
+type dokuCreatePayload struct {
+	Order struct {
+		Amount        int64  `json:"amount"`
+		InvoiceNumber string `json:"invoice_number"`
+		Currency      string `json:"currency"`
+	} `json:"order"`
+}
+
+type dokuCreateResponse struct {
+	Response struct {
+		Order struct {
+			InvoiceNumber string `json:"invoice_number"`
+		} `json:"order"`
+		Payment struct {
+			URL string `json:"url"`
+		} `json:"payment"`
+	} `json:"response"`
+}
+
+type dokuWebhookPayload struct {
+	Order struct {
+		InvoiceNumber string `json:"invoice_number"`
+		Amount        int64  `json:"amount"`
+	} `json:"order"`
+	Transaction struct {
+		Status string `json:"status"`
+	} `json:"transaction"`
+}
+
+func toDOKUCreatePayload(req domain.VendorCreateRequest) dokuCreatePayload {
+	var p dokuCreatePayload
+	p.Order.Amount = req.Amount
+	p.Order.InvoiceNumber = req.OrderID
+	p.Order.Currency = req.Currency
+	return p
+}
+
+func fromDOKUCreateResponse(body []byte) (domain.VendorCreateResponse, error) {
+	var parsed dokuCreateResponse
+	if err := sonic.Unmarshal(body, &parsed); err != nil {
+		return domain.VendorCreateResponse{}, err
+	}
+	return domain.VendorCreateResponse{
+		VendorRefID: parsed.Response.Order.InvoiceNumber,
+		Status:      domain.StatusPending,
+		PaymentCode: parsed.Response.Payment.URL,
+		ExpiresAt:   time.Now().Add(24 * time.Hour).Unix(),
+	}, nil
+}
+
+func computeDOKUSignature(clientID, requestID, requestTS, target string, body []byte, secret string) string {
+	digestSum := sha256.Sum256(body)
+	digestB64 := base64.StdEncoding.EncodeToString(digestSum[:])
+
+	var sb strings.Builder
+	sb.WriteString("Client-Id:")
+	sb.WriteString(clientID)
+	sb.WriteString("\nRequest-Id:")
+	sb.WriteString(requestID)
+	sb.WriteString("\nRequest-Timestamp:")
+	sb.WriteString(requestTS)
+	sb.WriteString("\nRequest-Target:")
+	sb.WriteString(target)
+	sb.WriteString("\nDigest:")
+	sb.WriteString(digestB64)
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(sb.String()))
+	return "HMACSHA256=" + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func mapDOKUStatus(raw string) domain.TransactionStatus {
+	switch strings.ToUpper(raw) {
+	case "SUCCESS":
+		return domain.StatusSuccess
+	case "FAILED":
+		return domain.StatusFailed
+	case "EXPIRED":
+		return domain.StatusExpired
+	default:
+		return domain.StatusPending
+	}
+}
+
+func (c *Client) VerifyWebhook(headers map[string]string, rawBody []byte) error {
+	if c.secretKey == "" {
+		return fmt.Errorf("%w: doku secret key not configured", domain.ErrUnauthorized)
+	}
+	getHeader := func(name string) string {
+		for k, v := range headers {
+			if strings.EqualFold(k, name) {
+				return v
+			}
+		}
+		return ""
+	}
+
+	clientID := getHeader("Client-Id")
+	reqID := getHeader("Request-Id")
+	reqTS := getHeader("Request-Timestamp")
+	sig := getHeader("Signature")
+	if clientID == "" || reqID == "" || reqTS == "" || sig == "" {
+		return fmt.Errorf("%w: missing doku signature headers", domain.ErrUnauthorized)
+	}
+
+	expected := computeDOKUSignature(clientID, reqID, reqTS, WebhookPath, rawBody, c.secretKey)
+	if !security.ConstantTimeEqualString(expected, sig) {
+		return fmt.Errorf("%w: invalid doku signature", domain.ErrUnauthorized)
+	}
+	return nil
+}
+
+func (c *Client) ParseWebhook(rawBody []byte) (domain.VendorWebhookEvent, error) {
+	var parsed dokuWebhookPayload
+	if err := sonic.Unmarshal(rawBody, &parsed); err != nil {
+		return domain.VendorWebhookEvent{}, err
+	}
+	return domain.VendorWebhookEvent{
+		VendorCode:  "DOKU",
+		VendorRefID: parsed.Order.InvoiceNumber,
+		OrderID:     parsed.Order.InvoiceNumber,
+		Status:      mapDOKUStatus(parsed.Transaction.Status),
+		PaidAmount:  parsed.Order.Amount,
+		RawPayload:  rawBody,
+	}, nil
+}

@@ -1,0 +1,29 @@
+package router
+
+import (
+	"payment-aggregator/internal/domain"
+	"payment-aggregator/internal/middleware"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+// registerAdminRoutes mounts the internal admin API. Every route needs an
+// allowed client IP and the ADMIN role.
+func registerAdminRoutes(v1 fiber.Router, deps Dependencies) {
+	guard := middleware.RequireInternalCIDR(deps.InternalAllowCIDRs)
+	role := middleware.RequireRole(domain.RoleAdmin)
+
+	v1.Post("/:vendor/circuit", guard, role, deps.AdminHandler.ControlCircuit)
+
+	admin := v1.Group("/admin", guard, role)
+	admin.Get("/channels", deps.ChannelHandler.ListChannels)
+	admin.Get("/channels/:code", deps.ChannelHandler.GetChannel)
+	admin.Put("/channels/:code", deps.ChannelHandler.SaveChannel)
+	admin.Delete("/channels/:code", deps.ChannelHandler.DeleteChannel)
+	admin.Get("/vendors/health", deps.ChannelHandler.VendorHealth)
+
+	admin.Get("/transactions/summary", deps.AdminQueryHandler.Summary)
+	admin.Get("/transactions", deps.AdminQueryHandler.Transactions)
+	admin.Get("/logs", deps.AdminQueryHandler.Logs)
+	admin.Get("/logs/:id", deps.AdminQueryHandler.LogDetail)
+}

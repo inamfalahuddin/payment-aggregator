@@ -1,0 +1,250 @@
+package service
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"payment-aggregator/internal/adapter/provider"
+	"payment-aggregator/internal/channel"
+	"payment-aggregator/internal/domain"
+	"payment-aggregator/internal/repository/postgres"
+	"payment-aggregator/internal/resilience"
+
+	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
+)
+
+type CreatePaymentInput struct {
+	MerchantID      string
+	OrderID         string
+	IdempotencyKey  string
+	Amount          int64
+	Currency        string
+	Channel         string
+	PreferredVendor string
+	CustomerName    string
+	CustomerEmail   string
+}
+
+type PaymentService struct {
+	repo     *postgres.PaymentRepository
+	registry *vendor.Registry
+	channels *channel.Router
+}
+
+func NewPaymentService(repo *postgres.PaymentRepository, registry *vendor.Registry, channels *channel.Router) *PaymentService {
+	return &PaymentService{repo: repo, registry: registry, channels: channels}
+}
+
+func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInput) (*domain.Transaction, error) {
+	if in.OrderID == "" || in.Amount <= 0 || in.Channel == "" {
+		return nil, fmt.Errorf("%w: order_id, amount > 0, and channel are required", domain.ErrValidation)
+	}
+	if in.Currency == "" {
+		in.Currency = "IDR"
+	}
+
+	txID, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+
+	// The channel router tries the channel's vendors by priority and switches
+	// to the next one when a vendor is unhealthy.
+	outcome, err := s.channels.Dispatch(ctx, domain.VendorCreateRequest{
+		TransactionID:  txID.String(),
+		OrderID:        in.OrderID,
+		IdempotencyKey: in.IdempotencyKey,
+		Amount:         in.Amount,
+		Currency:       in.Currency,
+		Channel:        in.Channel,
+		CustomerName:   in.CustomerName,
+		CustomerEmail:  in.CustomerEmail,
+	}, in.PreferredVendor)
+	dispatchErr := err
+	vendorCode := outcome.Vendor
+	vResp := outcome.Response
+
+	now := time.Now().UTC()
+	status := domain.StatusPending
+	if err != nil {
+		switch {
+		case vendorCode == "":
+			// No vendor was called, so there is no gateway transaction to record.
+			return nil, err
+		case errors.Is(err, context.DeadlineExceeded) || resilience.IsTransient(err):
+			// Timeout ambiguity: record as PENDING_AMBIGUOUS for reconciliation worker
+			status = domain.StatusPendingAmbiguous
+		default:
+			// The vendor rejected the payment. The record is kept as FAILED, and
+			// the vendor's error is still returned to the merchant.
+			status = domain.StatusFailed
+		}
+	} else if vResp.Status != "" {
+		status = vResp.Status
+	}
+
+	var expiresAt *time.Time
+	if vResp.ExpiresAt > 0 {
+		t := time.Unix(vResp.ExpiresAt, 0).UTC()
+		expiresAt = &t
+	}
+
+	txData := &domain.Transaction{
+		ID:             txID,
+		MerchantID:     in.MerchantID,
+		OrderID:        in.OrderID,
+		IdempotencyKey: in.IdempotencyKey,
+		VendorCode:     vendorCode,
+		VendorRefID:    vResp.VendorRefID,
+		Channel:        in.Channel,
+		Amount:         in.Amount,
+		FeeAmount:      calculateFee(in.Channel, in.Amount),
+		Currency:       in.Currency,
+		Status:         status,
+		PaymentCode:    vResp.PaymentCode,
+		ExpiresAt:      expiresAt,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+
+	if status == domain.StatusFailed {
+		// No PAYMENT_CREATED event for a rejected payment. The merchant gets the
+		// error in this response.
+		if err := s.repo.CreateTransactionWithOutbox(ctx, txData, nil); err != nil {
+			return nil, errors.Join(dispatchErr, fmt.Errorf("store failed transaction: %w", err))
+		}
+		return nil, dispatchErr
+	}
+
+	outboxID, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	payload, _ := sonic.Marshal(txData)
+	outbox := &domain.OutboxEvent{
+		ID:            outboxID,
+		AggregateType: "PAYMENT",
+		AggregateID:   txID,
+		EventType:     "PAYMENT_CREATED",
+		Payload:       payload,
+	}
+
+	if err := s.repo.CreateTransactionWithOutbox(ctx, txData, outbox); err != nil {
+		return nil, err
+	}
+	return txData, nil
+}
+
+func (s *PaymentService) GetPayment(ctx context.Context, merchantID string, id uuid.UUID) (*domain.Transaction, error) {
+	return s.repo.GetByIDForMerchant(ctx, id, merchantID)
+}
+
+func (s *PaymentService) ListPayments(ctx context.Context, merchantID, status, cursor string, limit int) ([]domain.Transaction, string, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	var cursorTime *time.Time
+	var cursorID *uuid.UUID
+	if cursor != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: invalid cursor", domain.ErrValidation)
+		}
+		parts := strings.SplitN(string(raw), "|", 2)
+		if len(parts) != 2 {
+			return nil, "", fmt.Errorf("%w: invalid cursor format", domain.ErrValidation)
+		}
+		nanos, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: invalid cursor timestamp", domain.ErrValidation)
+		}
+		id, err := uuid.Parse(parts[1])
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: invalid cursor id", domain.ErrValidation)
+		}
+		t := time.Unix(0, nanos).UTC()
+		cursorTime = &t
+		cursorID = &id
+	}
+
+	items, err := s.repo.ListByMerchantKeyset(ctx, merchantID, status, cursorTime, cursorID, limit)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var nextCursor string
+	if len(items) == limit {
+		last := items[len(items)-1]
+		raw := strconv.FormatInt(last.CreatedAt.UnixNano(), 10) + "|" + last.ID.String()
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(raw))
+	}
+	return items, nextCursor, nil
+}
+
+func (s *PaymentService) CancelPayment(ctx context.Context, merchantID string, id uuid.UUID) (*domain.Transaction, error) {
+	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if !txData.Status.CanTransitionTo(domain.StatusCancelled) {
+		return nil, domain.ErrInvalidStateTransition
+	}
+	entry, err := s.registry.Get(txData.VendorCode)
+	if err != nil {
+		return nil, err
+	}
+	if err := entry.Vendor.CancelPayment(ctx, txData.VendorRefID); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateStatusAndRefund(ctx, id, merchantID, domain.StatusCancelled, 0); err != nil {
+		return nil, err
+	}
+	txData.Status = domain.StatusCancelled
+	return txData, nil
+}
+
+func (s *PaymentService) RefundPayment(ctx context.Context, merchantID string, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+	if amount <= 0 {
+		return nil, fmt.Errorf("%w: refund amount must be > 0", domain.ErrValidation)
+	}
+	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if txData.RefundedAmount+amount > txData.Amount {
+		return nil, fmt.Errorf("%w: refund exceeds remaining amount", domain.ErrValidation)
+	}
+	nextStatus := domain.StatusPartiallyRefunded
+	if txData.RefundedAmount+amount == txData.Amount {
+		nextStatus = domain.StatusRefunded
+	}
+	if !txData.Status.CanTransitionTo(nextStatus) {
+		return nil, domain.ErrInvalidStateTransition
+	}
+	entry, err := s.registry.Get(txData.VendorCode)
+	if err != nil {
+		return nil, err
+	}
+	if err := entry.Vendor.RefundPayment(ctx, txData.VendorRefID, amount, reason); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateStatusAndRefund(ctx, id, merchantID, nextStatus, amount); err != nil {
+		return nil, err
+	}
+	txData.Status = nextStatus
+	txData.RefundedAmount += amount
+	return txData, nil
+}
+
+func calculateFee(channel string, amount int64) int64 {
+	if strings.HasPrefix(channel, "VA_") {
+		return 4000
+	}
+	return (amount * 7) / 1000 // 0.7% MDR for QRIS/E-Wallet
+}

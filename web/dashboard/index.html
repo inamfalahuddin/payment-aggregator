@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Payment Aggregator · Monitoring</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <strong>Payment Aggregator</strong>
+        <span class="muted">Monitoring</span>
+      </div>
+      <nav>
+        <a href="#/ikhtisar" data-page="ikhtisar">Ikhtisar</a>
+        <a href="#/transaksi" data-page="transaksi">Transaksi</a>
+        <a href="#/broker" data-page="broker">Broker</a>
+        <a href="#/vendor" data-page="vendor">Vendor</a>
+        <a href="#/channel" data-page="channel">Channel</a>
+      </nav>
+      <div class="tools">
+        <span id="status" class="status muted">Menghubungkan…</span>
+        <label class="muted small">Peran admin
+          <input id="role" size="8" />
+        </label>
+        <select id="theme" aria-label="Tema">
+          <option value="system">Tema: sistem</option>
+          <option value="light">Terang</option>
+          <option value="dark">Gelap</option>
+        </select>
+        <button id="logout" type="button" class="logout">Keluar</button>
+      </div>
+    </header>
+    <main id="page"></main>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

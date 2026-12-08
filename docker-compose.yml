@@ -1,0 +1,225 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    cpus: ${PG_CPUS:-2.0}
+    mem_limit: ${PG_MEM_LIMIT:-2g}
+    mem_reservation: ${PG_MEM_RESERVATION:-1g}
+    shm_size: ${PG_SHM_SIZE:-512mb}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=300"
+      - "-c"
+      - "shared_buffers=512MB"
+      - "-c"
+      - "effective_cache_size=1536MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "synchronous_commit=on"
+    environment:
+      POSTGRES_USER: aggregator
+      POSTGRES_PASSWORD: aggregator_secret
+      POSTGRES_DB: payment_aggregator
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./migrations/000001_init_schema.up.sql:/docker-entrypoint-initdb.d/01_init_schema.sql:ro
+      - ./migrations/000002_indexes_and_partitions.up.sql:/docker-entrypoint-initdb.d/02_indexes_and_partitions.sql:ro
+      - ./migrations/000003_materialized_views.up.sql:/docker-entrypoint-initdb.d/03_materialized_views.sql:ro
+      - ./migrations/000004_http_exchanges.up.sql:/docker-entrypoint-initdb.d/04_http_exchanges.sql:ro
+      - ./migrations/000005_vendors_table.up.sql:/docker-entrypoint-initdb.d/05_vendors_table.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aggregator -d payment_aggregator"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    cpus: ${PGBOUNCER_CPUS:-1.0}
+    mem_limit: ${PGBOUNCER_MEM_LIMIT:-256m}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    environment:
+      DATABASE_URL: "postgres://aggregator:aggregator_secret@postgres:5432/payment_aggregator"
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 2000
+      DEFAULT_POOL_SIZE: 50
+      AUTH_TYPE: scram-sha-256
+    ports:
+      - "${PGBOUNCER_HOST_PORT:-6432}:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    cpus: ${REDIS_CPUS:-1.0}
+    mem_limit: ${REDIS_MEM_LIMIT:-512m}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "384mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    cpus: ${NATS_CPUS:-1.0}
+    mem_limit: ${NATS_MEM_LIMIT:-512m}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "${NATS_HOST_PORT:-4222}:4222"
+      - "${NATS_MONITOR_HOST_PORT:-8222}:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: api
+    cpus: ${API_CPUS:-2.0}
+    mem_limit: ${API_MEM_LIMIT:-2g}
+    mem_reservation: ${API_MEM_RESERVATION:-1g}
+    memswap_limit: ${API_MEM_LIMIT:-2g}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    environment:
+      APP_ENV: development
+      HTTP_ADDR: ":8080"
+      PPROF_ADDR: "0.0.0.0:6060"
+      DB_PRIMARY_DSN: "postgres://aggregator:aggregator_secret@pgbouncer:5432/payment_aggregator?sslmode=disable"
+      DB_REPLICA_DSN: "postgres://aggregator:aggregator_secret@postgres:5432/payment_aggregator?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      NATS_URL: "nats://nats:4222"
+      AES_MASTER_KEY_HEX: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      GOGC: ${API_GOGC:-200}
+      GOMEMLIMIT: ${API_GOMEMLIMIT:-1600MiB}
+      GOMAXPROCS: ${API_GOMAXPROCS:-2}
+      XENDIT_API_KEY: ${XENDIT_API_KEY:-}
+      XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
+      DOKU_CLIENT_ID: ${DOKU_CLIENT_ID:-}
+      DOKU_SECRET_KEY: ${DOKU_SECRET_KEY:-}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
+      VENDORS_ENABLED: ${VENDORS_ENABLED:-}
+      VENDORS_DEFAULT: ${VENDORS_DEFAULT:-}
+      MANJO_CLIENT_ID: ${MANJO_CLIENT_ID:-}
+      MANJO_CLIENT_SECRET: ${MANJO_CLIENT_SECRET:-}
+      MANJO_MERCHANT_ID: ${MANJO_MERCHANT_ID:-}
+      MANJO_PRIVATE_KEY: ${MANJO_PRIVATE_KEY:-}
+    ports:
+      - "${API_HOST_PORT:-8080}:8080"
+      - "6060:6060"
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: worker
+    cpus: ${WORKER_CPUS:-1.0}
+    mem_limit: ${WORKER_MEM_LIMIT:-1g}
+    mem_reservation: ${WORKER_MEM_RESERVATION:-512m}
+    memswap_limit: ${WORKER_MEM_LIMIT:-1g}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging: *default-logging
+    environment:
+      APP_ENV: development
+      DB_PRIMARY_DSN: "postgres://aggregator:aggregator_secret@pgbouncer:5432/payment_aggregator?sslmode=disable"
+      REDIS_ADDR: "redis:6379"
+      NATS_URL: "nats://nats:4222"
+      AES_MASTER_KEY_HEX: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      GOGC: ${WORKER_GOGC:-200}
+      GOMEMLIMIT: ${WORKER_GOMEMLIMIT:-800MiB}
+      GOMAXPROCS: ${WORKER_GOMAXPROCS:-1}
+      XENDIT_API_KEY: ${XENDIT_API_KEY:-}
+      XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
+      DOKU_CLIENT_ID: ${DOKU_CLIENT_ID:-}
+      DOKU_SECRET_KEY: ${DOKU_SECRET_KEY:-}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
+      VENDORS_ENABLED: ${VENDORS_ENABLED:-}
+      VENDORS_DEFAULT: ${VENDORS_DEFAULT:-}
+      MANJO_CLIENT_ID: ${MANJO_CLIENT_ID:-}
+      MANJO_CLIENT_SECRET: ${MANJO_CLIENT_SECRET:-}
+      MANJO_MERCHANT_ID: ${MANJO_MERCHANT_ID:-}
+      MANJO_PRIVATE_KEY: ${MANJO_PRIVATE_KEY:-}
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["observability"]
+    cpus: 0.5
+    mem_limit: 512m
+    logging: *default-logging
+    volumes:
+      - ./deployments/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${PROMETHEUS_HOST_PORT:-9090}:9090"
+
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    cpus: ${K6_CPUS:-2.0}
+    mem_limit: ${K6_MEM_LIMIT:-2g}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./test/load:/scripts:ro
+    entrypoint: ["k6", "run", "/scripts/k6_50k_tps.js"]
+    depends_on:
+      - api
+
+volumes:
+  pg_data:

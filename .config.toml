@@ -1,0 +1,91 @@
+# Payment Aggregator configuration.
+#
+# Non-secret settings live here. Secrets and per-deployment values are read from
+# the environment with ${NAME} or ${NAME:-default}. Never put a real secret in this file.
+#
+# To add a vendor: create its module under internal/adapter/provider/<name>,
+# register it in internal/adapter/provider/all, then add a [vendors.<name>]
+# section below and list it in vendors.enabled.
+
+[app]
+env = "${APP_ENV:-development}"
+http_addr = "${HTTP_ADDR:-:8080}"
+pprof_addr = "${PPROF_ADDR:-127.0.0.1:6060}"
+shutdown_timeout = "${SHUTDOWN_TIMEOUT:-25s}"
+
+[database]
+primary_dsn = "${DB_PRIMARY_DSN}"
+replica_dsn = "${DB_REPLICA_DSN}"
+max_conns = 50
+min_conns = 10
+
+[redis]
+addr = "${REDIS_ADDR:-localhost:6379}"
+password = "${REDIS_PASSWORD}"
+
+[nats]
+url = "${NATS_URL:-nats://localhost:4222}"
+
+[security]
+# 64-char hex (32 bytes). Replace in production.
+aes_master_key_hex = "${AES_MASTER_KEY_HEX}"
+hmac_timestamp_skew_sec = 300
+internal_allow_cidrs = ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+[idempotency]
+ttl = "24h"
+
+[dashboard]
+# Login for the monitoring dashboard at /dashboard. Both are required; the
+# server refuses to start without them. session_ttl is how long a login lasts.
+username = "admin"
+password = "ganti-password-ini"
+session_ttl = "8h"
+
+[vendors]
+enabled = ["${VENDORS_ENABLED:-xendit,doku,midtrans,manjo}"]
+default = "${VENDORS_DEFAULT:-xendit}"
+http_timeout = "5s"
+max_idle_conns = 500
+
+[vendors.xendit]
+base_url = "${XENDIT_BASE_URL:-https://api.xendit.co}"
+api_key = "${XENDIT_API_KEY}"
+callback_token = "${XENDIT_CALLBACK_TOKEN}"
+max_concurrent = 1500
+worker_max_concurrent = 500
+
+[vendors.doku]
+base_url = "${DOKU_BASE_URL:-https://api.doku.com}"
+client_id = "${DOKU_CLIENT_ID}"
+secret_key = "${DOKU_SECRET_KEY}"
+max_concurrent = 1000
+worker_max_concurrent = 500
+
+# DOKU SNAP QRIS (vendor code DOKU_QRIS). Not in vendors.enabled until the
+# sandbox credentials and the merchant RSA private key are provided.
+[vendors.doku_qris]
+base_url = "${DOKU_QRIS_BASE_URL:-https://api-sandbox.doku.com}"
+client_id = "${DOKU_QRIS_CLIENT_ID}"
+client_secret = "${DOKU_QRIS_CLIENT_SECRET}"
+private_key_path = "${DOKU_QRIS_PRIVATE_KEY_PATH}"
+merchant_id = "${DOKU_QRIS_MERCHANT_ID}"
+terminal_id = "${DOKU_QRIS_TERMINAL_ID}"
+postal_code = "${DOKU_QRIS_POSTAL_CODE:-12345}"
+max_concurrent = 500
+worker_max_concurrent = 250
+
+[vendors.midtrans]
+base_url = "${MIDTRANS_BASE_URL:-https://api.sandbox.midtrans.com}"
+server_key = "${MIDTRANS_SERVER_KEY}"
+max_concurrent = 800
+worker_max_concurrent = 400
+
+[vendors.manjo]
+base_url = "${MANJO_BASE_URL:-https://snap-uat.manjo.co.id/api}"
+client_id = "${MANJO_CLIENT_ID}"
+client_secret = "${MANJO_CLIENT_SECRET}"
+merchant_id = "${MANJO_MERCHANT_ID}"
+private_key = "${MANJO_PRIVATE_KEY}"
+max_concurrent = 600
+worker_max_concurrent = 300
