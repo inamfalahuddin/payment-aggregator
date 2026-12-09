@@ -16,8 +16,12 @@ type VendorCreateRequest struct {
 type VendorCreateResponse struct {
 	VendorRefID string
 	Status      TransactionStatus
-	PaymentCode string
-	ExpiresAt   int64
+	// PaymentCode is the raw QR string or virtual account number. Never a checkout link.
+	PaymentCode   string
+	PaymentMethod string
+	// PaymentURL is a hosted checkout page, only when the vendor returned one.
+	PaymentURL string
+	ExpiresAt  int64
 }
 
 type VendorWebhookEvent struct {

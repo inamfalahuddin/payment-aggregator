@@ -1,0 +1,239 @@
+/* ==========================================================
+   Monitoring UI · design system
+   Urutan: 1 Token · 2 Tema · 3 Dasar · 4 Layout · 5 Komponen · 6 Utilitas
+   ========================================================== */
+
+/* 1. Token — nilai mentah hanya boleh ada di sini */
+:root {
+  /* Tipografi */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 15px;
+  --text-xl: 22px;
+
+  /* Jarak (skala 4px) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 48px;
+
+  /* Bentuk */
+  --radius: 6px;
+  --radius-pill: 999px;
+  --content-max: 1280px;
+  --line: 1px;
+  --ring: 2px;
+  --kpi-min: 170px;
+  --control-h: 36px;
+
+  /* Warna — ditulis sekali dengan light-dark(terang, gelap) */
+  --bg:          light-dark(#f6f7f9, #0f1115);
+  --surface:     light-dark(#ffffff, #171a21);
+  --hover:       light-dark(#f1f3f5, #1e222b);
+  --border:      light-dark(#e3e5e8, #2a2f3a);
+  --text:        light-dark(#1f2328, #e6e8eb);
+  --muted:       light-dark(#5f6672, #9aa1ad);
+  --accent:      light-dark(#2563eb, #60a5fa);
+  --btn:         #111111;
+  --btn-hover:   #333333;
+  --on-btn:      #ffffff;
+  --good:        light-dark(#166534, #4ade80);
+  --good-bg:     light-dark(#e7f6ec, #12301f);
+  --warn:        light-dark(#b45309, #fbbf24);
+  --warn-bg:     light-dark(#fdf3e1, #33270d);
+  --critical:    light-dark(#b91c1c, #f87171);
+  --critical-bg: light-dark(#fdecec, #3a1618);
+}
+
+/* 2. Tema — hanya color-scheme; warna ikut dari light-dark() */
+:root                    { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"]  { color-scheme: dark; }
+
+/* 3. Dasar */
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+}
+
+h1, h2, h3 { margin: 0; font-weight: 600; }
+a { color: var(--accent); }
+label { color: var(--muted); }
+
+code, kbd {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  background: var(--hover);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius);
+}
+
+/* Semua kontrol: tinggi dan padding seragam (termasuk pagination) */
+input, select, button {
+  font: inherit;
+  color: inherit;
+  height: var(--control-h);
+  font-size: var(--text-md);
+  background: var(--surface);
+  border: var(--line) solid var(--border);
+  border-radius: var(--radius);
+  padding: 0 var(--space-3);
+}
+
+/* Tombol: hitam; varian lain hanya menimpa yang berbeda */
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  background: var(--btn);
+  border-color: var(--btn);
+  color: var(--on-btn);
+}
+button:hover:not(:disabled) { background: var(--btn-hover); border-color: var(--btn-hover); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+button.danger:hover:not(:disabled),
+button.logout:hover:not(:disabled) { color: var(--critical); background: var(--critical-bg); border-color: var(--critical); }
+
+:focus-visible { outline: var(--ring) solid var(--accent); outline-offset: var(--ring); }
+
+/* 4. Layout */
+header.top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  background: var(--surface);
+  border-bottom: var(--line) solid var(--border);
+}
+
+main {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-5) var(--space-6);
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* 5. Komponen */
+
+/* Header & nav */
+.brand { display: flex; align-items: baseline; gap: var(--space-2); }
+header nav { display: flex; gap: var(--space-1); overflow-x: auto; }
+header nav a { padding: var(--space-2) var(--space-3); border-radius: var(--radius); color: var(--muted); text-decoration: none; white-space: nowrap; }
+header nav a:hover { background: var(--hover); color: var(--text); }
+header nav a.active { background: var(--hover); color: var(--text); font-weight: 600; }
+.tools { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); }
+
+/* Toolbar */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.toolbar label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+
+/* Panel bersama: KPI dan card */
+.kpi, .card { background: var(--surface); border: var(--line) solid var(--border); border-radius: var(--radius); }
+
+/* KPI */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--kpi-min), 1fr)); gap: var(--space-3); }
+.kpi { padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
+.kpi .label { font-size: var(--text-xs); color: var(--muted); }
+.kpi .value { font-size: var(--text-xl); font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi .meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--muted); }
+
+/* Card */
+.card { min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.card h2 { font-size: var(--text-lg); }
+.card > div { overflow-x: auto; }
+
+/* Baris header bersama: header card dan pagination */
+.card > header,
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+}
+.card > header { border-bottom: var(--line) solid var(--border); }
+.pagination { border-top: var(--line) solid var(--border); color: var(--muted); }
+.pagination .pages { display: flex; align-items: center; gap: var(--space-1); }
+.pagination .pages button { min-width: var(--control-h); padding: 0 var(--space-2); }
+/* Halaman tidak aktif: outline, halaman aktif (.primary) tetap hitam */
+.pagination .pages button:not(.primary) { background: var(--surface); color: var(--text); border-color: var(--border); }
+.pagination .pages button:not(.primary):hover:not(:disabled) { background: var(--hover); border-color: var(--border); }
+.pagination .gap { color: var(--muted); padding: 0 var(--space-1); }
+
+/* Tabel */
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: var(--space-2) var(--space-4); text-align: left; border-bottom: var(--line) solid var(--border); }
+th { font-size: var(--text-xs); font-weight: 500; color: var(--muted); background: var(--bg); white-space: nowrap; }
+td.muted { font-size: var(--text-xs); }
+td.empty { text-align: center; color: var(--muted); padding: var(--space-5); }
+tbody tr:hover { background: var(--hover); }
+tr.clickable { cursor: pointer; }
+
+/* Tab: tombol biasa dengan garis bawah sebagai penanda aktif */
+.tabs { display: flex; gap: var(--space-1); border-bottom: var(--line) solid var(--border); }
+.tabs button { border: 0; border-bottom: var(--ring) solid transparent; border-radius: 0; background: transparent; color: var(--muted); }
+.tabs button:hover:not(:disabled) { background: transparent; color: var(--text); }
+.tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--btn); }
+
+/* Tone — satu-satunya sumber warna status */
+.good     { --tone: var(--good);     --tone-bg: var(--good-bg); }
+.warn     { --tone: var(--warn);     --tone-bg: var(--warn-bg); }
+.critical,
+.error    { --tone: var(--critical); --tone-bg: var(--critical-bg); }
+
+/* Badge, status, pesan */
+.badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--tone, var(--text));
+  background: var(--tone-bg, var(--hover));
+}
+.status { color: var(--tone, var(--text)); font-weight: 600; }
+.msg {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--tone, var(--text));
+  background: var(--tone-bg, transparent);
+}
+
+/* 6. Utilitas */
+.muted { color: var(--muted); }
+.small { font-size: var(--text-xs); }
+.num { text-align: right; }
+[hidden] { display: none !important; }
+.msg:empty, .pagination:empty { display: none; }
+
+/* Responsif */
+@media (max-width: 720px) {
+  header.top { padding: var(--space-3); }
+  main { padding: var(--space-3) var(--space-3) var(--space-6); }
+  .kpis { grid-template-columns: repeat(2, 1fr); }
+  .kpi .value { font-size: var(--text-lg); }
+  .pagination { justify-content: center; }
+}

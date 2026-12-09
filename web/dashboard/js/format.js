@@ -18,6 +18,16 @@ export function bytes(v) {
 
 export const clock = (sec) => new Date(sec * 1000).toLocaleTimeString('id-ID', { hour12: false });
 
+// Rupiah tanpa desimal. null tampil sebagai —.
+export const money = (v) => (v == null ? '—' : new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(v));
+
+// Tanggal dan jam lokal (WIB). Nilai kosong atau tidak valid tampil sebagai —.
+export const when = (v) => {
+  if (!v) return '—';
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('id-ID', { hour12: false });
+};
+
 // Escape any text that comes from the API or metrics before it goes into innerHTML.
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

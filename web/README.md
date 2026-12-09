@@ -18,10 +18,13 @@ http://localhost:<API_HOST_PORT>/dashboard/
 
 | Halaman | Isi | Sumber data |
 |---|---|---|
-| Ikhtisar | request/detik, error 5xx, latensi p95, failover per channel, vendor sehat, broker | `GET /metrics` (poll 5 dtk) |
-| Broker | koneksi NATS, pesan tersimpan, ukuran stream, consumer, outbox menunggu | `GET /metrics` |
+| Monitoring | KPI transaksi dan ringkasan per channel, plus panel broker NATS (pesan, stream, consumer, outbox) | `GET /v1/admin/transactions/summary`, `GET /metrics` |
+| Transaksi | dua tab. Incoming dari `transaction.inbound` (filter paid_at, status, vendor, cari). Outgoing dari `transaction.outbound` (filter status, vendor) | `GET /v1/admin/transactions`, `GET /v1/admin/outbound` |
+| Log request | daftar request HTTP, klik baris untuk header dan body | `GET /v1/admin/logs[/{id}]` |
 | Vendor | circuit & routing per vendor, paksa buka / reset | `GET /v1/admin/vendors/health`, `POST /v1/{vendor}/circuit` |
 | Channel | daftar channel, editor urutan vendor (prioritas), simpan / hapus | `GET/PUT/DELETE /v1/admin/channels[/{code}]` |
+
+`#/ikhtisar` dan `#/broker` tetap membuka halaman Monitoring.
 
 Endpoint `/v1/admin/*` memakai pembatasan IP internal dan header `X-Admin-Role`.
 Isi peran di kanan atas dashboard (default `ADMIN`).

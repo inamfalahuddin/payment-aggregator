@@ -49,7 +49,7 @@ func (r *ReportRepository) GetMonthlyReport(ctx context.Context, merchantID stri
 			COALESCE(SUM(amount) FILTER (WHERE status = 'SUCCESS'), 0) AS total_gmv_sukses,
 			COALESCE(SUM(fee_amount) FILTER (WHERE status = 'SUCCESS'), 0) AS total_pendapatan_fee,
 			ROUND(100.0 * COUNT(*) FILTER (WHERE status = 'SUCCESS') / NULLIF(COUNT(*), 0), 2)::float8 AS success_rate_persen
-		FROM transactions
+		FROM transaction.inbound
 		WHERE merchant_id = $1
 		  AND created_at >= $2
 		  AND created_at < $3
@@ -89,7 +89,7 @@ func (r *ReportRepository) GetQuarterlyReport(ctx context.Context, merchantID st
 			COUNT(*) FILTER (WHERE status = 'SUCCESS') AS total_sukses,
 			COALESCE(SUM(amount) FILTER (WHERE status = 'SUCCESS'), 0) AS gmv_kuartalan,
 			COALESCE(SUM(fee_amount) FILTER (WHERE status = 'SUCCESS'), 0) AS fee_kuartalan
-		FROM transactions
+		FROM transaction.inbound
 		WHERE merchant_id = $1
 		  AND created_at >= $2
 		  AND created_at < $3

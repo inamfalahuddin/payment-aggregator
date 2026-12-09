@@ -1,33 +1,57 @@
 openapi: 3.0.3
 info:
   title: Payment Gateway Aggregator API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     High-throughput Payment Gateway Aggregator (Go Fiber + PostgreSQL + Redis + NATS JetStream).
+
+    ### Cara uji dari Swagger UI
+    - **Operasional** (`/healthz`, `/readyz`, `/metrics`): langsung bisa di-"Try it out".
+    - **Admin** (`/v1/admin/*`, `/v1/{vendor}/circuit`): langsung bisa di-"Try it out" dari localhost.
+      Header `X-Admin-Role` sudah terisi `ADMIN`. Akses dibatasi IP allowlist (`INTERNAL_ALLOW_CIDRS`).
+    - **Merchant** (`/v1/payments/*`, `/v1/reports/*`): wajib tanda tangan HMAC. Swagger UI tidak menghitung
+      `X-Signature` otomatis, jadi hitung dulu (lihat di bawah) lalu isi header-nya secara manual.
+    - **Webhook vendor**: dipanggil oleh vendor, bukan dari Swagger UI.
 
     ### Autentikasi Merchant (`/v1/payments/*`, `/v1/reports/*`)
     Setiap request ke endpoint merchant wajib menyertakan header:
     - `X-API-Key`: API Key merchant
     - `X-Timestamp`: Unix epoch detik (skew maks ±300 detik)
-    - `X-Nonce`: UUID unik per request (anti-replay)
-    - `X-Signature`: Hex lowercase `HMAC-SHA256(secret, METHOD:PATH:X-Timestamp:X-Nonce:SHA256(RAW_BODY))`
-    - `Idempotency-Key`: Wajib untuk semua request `POST`
+    - `X-Nonce`: UUID unik per request (anti-replay, nonce dipakai sekali)
+    - `X-Signature`: Hex lowercase `HMAC-SHA256(secret, METHOD:PATH:X-Timestamp:X-Nonce:SHA256_HEX(RAW_BODY))`
+      - `METHOD` huruf besar, misalnya `POST`
+      - `PATH` path request tanpa query string, misalnya `/v1/payments`
+      - `SHA256_HEX(RAW_BODY)` untuk body kosong adalah hash dari string kosong
+    - `Idempotency-Key`: wajib untuk `POST /v1/payments`, `POST .../cancel`, dan `POST .../refunds`
 
-    Endpoint operasional (`/healthz`, `/readyz`, `/metrics`) dan ops (`/v1/{vendor}/circuit`) dapat langsung diuji dari Swagger UI.
+    Contoh perhitungan (bash):
+    ```
+    TS=$(date +%s); NONCE=$(uuidgen); BODY='{"order_id":"ord_1","amount":10000,"channel":"VA_BCA"}'
+    BH=$(printf '%s' "$BODY" | sha256sum | cut -d' ' -f1)
+    SIG=$(printf 'POST:/v1/payments:%s:%s:%s' "$TS" "$NONCE" "$BH" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+    ```
+
+    ### Error
+    Semua error merchant dan admin memakai bentuk `{"error": {"code", "message", "request_id"}}`.
+    Simpan `request_id` untuk pelacakan di log.
 servers:
-  - url: http://localhost:8080
-    description: Local Docker / Development Server
+  # Relatif terhadap halaman Swagger UI, jadi Try it out selalu memanggil host dan port
+  # tempat /docs dibuka (misalnya 8081 saat API_HOST_PORT=8081). Tidak perlu CORS.
+  - url: /
+    description: Server tempat Swagger UI ini dibuka
 tags:
   - name: Operational
     description: Health probes & Prometheus metrics
   - name: Payments
-    description: Create, query, cancel, and refund payments
+    description: Create, query, cancel, and refund payments (merchant, HMAC)
   - name: Reports
-    description: Monthly and quarterly aggregation reports (Read Replica)
+    description: Monthly and quarterly aggregation reports (merchant, HMAC)
   - name: Webhooks
     description: Inbound payment callbacks from Xendit, DOKU, Midtrans & Manjo
+  - name: Admin
+    description: Konfigurasi channel, kesehatan vendor, transaksi, dan log (Internal CIDR + role ADMIN)
   - name: Internal Ops
-    description: Circuit breaker manual control (Internal CIDR + Admin Role)
+    description: Kontrol manual circuit breaker vendor (Internal CIDR + role ADMIN)
 
 components:
   securitySchemes:
@@ -47,10 +71,24 @@ components:
       type: apiKey
       in: header
       name: X-Signature
-    AdminRoleAuth:
-      type: apiKey
-      in: header
+  parameters:
+    AdminRole:
       name: X-Admin-Role
+      in: header
+      required: true
+      description: Role admin. Harus `ADMIN`. Sudah terisi default untuk uji dari Swagger UI.
+      schema:
+        type: string
+        default: ADMIN
+        enum: [ADMIN]
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Kunci unik per operasi (maks 128 karakter). Request ulang dengan kunci dan body sama dikembalikan apa adanya.
+      schema:
+        type: string
+        maxLength: 128
   schemas:
     ErrorResponse:
       type: object
@@ -162,6 +200,82 @@ components:
           type: string
           enum: [FORCE_OPEN, RESET]
           example: FORCE_OPEN
+    ChannelVendor:
+      type: object
+      required: [vendor_code, priority, enabled]
+      properties:
+        vendor_code:
+          type: string
+          enum: [XENDIT, DOKU, MIDTRANS, MANJO]
+          example: XENDIT
+        priority:
+          type: integer
+          minimum: 1
+          description: Angka lebih kecil dicoba lebih dulu. Tidak boleh ada dua vendor dengan prioritas sama.
+          example: 1
+        enabled:
+          type: boolean
+          example: true
+    ChannelRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          example: Virtual Account BCA
+        enabled:
+          type: boolean
+          example: true
+        vendors:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ChannelVendor"
+    Channel:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Kode channel. Hanya huruf kapital A-Z, angka 0-9, dan underscore (min 2 karakter).
+          example: VA_BCA
+        name:
+          type: string
+          example: Virtual Account BCA
+        enabled:
+          type: boolean
+          example: true
+        vendors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChannelVendor"
+    VendorHealth:
+      type: object
+      properties:
+        vendor:
+          type: string
+          example: XENDIT
+        circuit:
+          type: string
+          enum: [CLOSED, OPEN, HALF_OPEN]
+          example: CLOSED
+        healthy:
+          type: boolean
+          example: true
+        consecutive_failures:
+          type: integer
+          example: 0
+        unhealthy_until:
+          type: integer
+          format: int64
+          description: Unix epoch detik. 0 jika tidak sedang unhealthy.
+          example: 0
+        last_error:
+          type: string
+          example: "doku transient status 503"
+        last_error_at:
+          type: integer
+          format: int64
+          example: 0
 
 paths:
   /healthz:
@@ -200,18 +314,21 @@ paths:
           NonceAuth: []
           SignatureAuth: []
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema:
-            type: string
-          example: idem_20261204_001
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/CreatePaymentRequest"
+            example:
+              order_id: ord_20261204_001
+              amount: 150000
+              currency: IDR
+              channel: VA_BCA
+              customer:
+                name: Budi Santoso
+                email: budi@example.com
       responses:
         "202":
           description: Payment created
@@ -227,8 +344,16 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Unauthorized / invalid HMAC signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: Replay detected or idempotency in progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Idempotency conflict (different payload)
     get:
@@ -256,11 +381,13 @@ paths:
       responses:
         "200":
           description: Paginated list of transactions
+        "401":
+          description: Unauthorized / invalid HMAC signature
 
   /v1/payments/{id}:
     get:
       tags: [Payments]
-      summary: Get transaction detail by UUIDv7
+      summary: Get transaction detail by UUID
       security:
         - ApiKeyAuth: []
           TimestampAuth: []
@@ -280,6 +407,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Transaction"
+        "401":
+          description: Unauthorized / invalid HMAC signature
         "404":
           description: Not found
 
@@ -299,16 +428,18 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "200":
           description: Payment cancelled
+        "401":
+          description: Unauthorized / invalid HMAC signature
         "409":
           description: Invalid state transition
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /v1/payments/{id}/refunds:
     post:
@@ -326,11 +457,7 @@ paths:
           schema:
             type: string
             format: uuid
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -340,6 +467,14 @@ paths:
       responses:
         "200":
           description: Refund processed
+        "401":
+          description: Unauthorized / invalid HMAC signature
+        "409":
+          description: Refund not allowed in current state or amount exceeds refundable balance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /v1/reports/monthly:
     get:
@@ -364,6 +499,8 @@ paths:
       responses:
         "200":
           description: Monthly report rows
+        "401":
+          description: Unauthorized / invalid HMAC signature
 
   /v1/reports/quarterly:
     get:
@@ -384,10 +521,14 @@ paths:
           in: query
           schema:
             type: integer
+            minimum: 1
+            maximum: 4
             example: 4
       responses:
         "200":
           description: Quarterly report rows
+        "401":
+          description: Unauthorized / invalid HMAC signature
 
   /v1/xendit/webhook:
     post:
@@ -492,8 +633,7 @@ paths:
     post:
       tags: [Internal Ops]
       summary: Manual circuit breaker control
-      security:
-        - AdminRoleAuth: []
+      description: Membutuhkan IP dalam `INTERNAL_ALLOW_CIDRS` dan role ADMIN.
       parameters:
         - name: vendor
           in: path
@@ -502,6 +642,7 @@ paths:
             type: string
             enum: [xendit, doku, midtrans, manjo]
           example: doku
+        - $ref: "#/components/parameters/AdminRole"
       requestBody:
         required: true
         content:
@@ -513,3 +654,240 @@ paths:
           description: Circuit breaker state updated
         "403":
           description: Forbidden (IP or role not allowed)
+
+  /v1/admin/channels:
+    get:
+      tags: [Admin]
+      summary: Daftar semua channel
+      description: Membutuhkan IP dalam `INTERNAL_ALLOW_CIDRS` dan role ADMIN.
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+      responses:
+        "200":
+          description: Daftar channel
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Channel"
+        "403":
+          description: Forbidden (IP or role not allowed)
+
+  /v1/admin/channels/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+        example: VA_BCA
+    get:
+      tags: [Admin]
+      summary: Detail satu channel
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+      responses:
+        "200":
+          description: Detail channel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "403":
+          description: Forbidden (IP or role not allowed)
+        "404":
+          description: Channel tidak ditemukan
+    put:
+      tags: [Admin]
+      summary: Buat atau ubah channel
+      description: Channel yang aktif wajib punya minimal satu vendor aktif. Vendor harus sudah aktif di deployment.
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChannelRequest"
+            example:
+              name: Virtual Account BCA
+              enabled: true
+              vendors:
+                - vendor_code: XENDIT
+                  priority: 1
+                  enabled: true
+      responses:
+        "200":
+          description: Channel disimpan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Channel"
+        "400":
+          description: Validasi gagal (misalnya vendor tidak aktif atau prioritas ganda)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (IP or role not allowed)
+    delete:
+      tags: [Admin]
+      summary: Hapus channel
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+      responses:
+        "200":
+          description: Channel dihapus
+        "403":
+          description: Forbidden (IP or role not allowed)
+        "404":
+          description: Channel tidak ditemukan
+
+  /v1/admin/vendors/health:
+    get:
+      tags: [Admin]
+      summary: Status kesehatan dan circuit breaker tiap vendor
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+      responses:
+        "200":
+          description: Status tiap vendor yang aktif
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VendorHealth"
+        "403":
+          description: Forbidden (IP or role not allowed)
+
+  /v1/admin/transactions/summary:
+    get:
+      tags: [Admin]
+      summary: Ringkasan transaksi per channel
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+        - name: window
+          in: query
+          description: Rentang waktu ke belakang dari sekarang. Kosong = 24h.
+          schema:
+            type: string
+            enum: ["1h", "24h", "7d", "30d"]
+            default: "24h"
+      responses:
+        "200":
+          description: Ringkasan transaksi
+        "400":
+          description: Window tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (IP or role not allowed)
+
+  /v1/admin/transactions:
+    get:
+      tags: [Admin]
+      summary: Daftar transaksi (keyset pagination)
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: ["1h", "24h", "7d", "30d"]
+            default: "24h"
+        - name: channel
+          in: query
+          schema:
+            type: string
+          example: VA_BCA
+        - name: status
+          in: query
+          schema:
+            type: string
+          example: SUCCESS
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Daftar transaksi
+        "400":
+          description: Parameter tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (IP or role not allowed)
+
+  /v1/admin/logs:
+    get:
+      tags: [Admin]
+      summary: Daftar log request/response vendor dan API
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: ["1h", "24h", "7d", "30d"]
+            default: "24h"
+        - name: min_status
+          in: query
+          description: Hanya tampilkan log dengan status_code >= nilai ini (0-599). Misalnya 400 untuk error saja.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 599
+            example: 400
+        - name: before
+          in: query
+          description: Cursor waktu untuk halaman berikutnya.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Daftar log
+        "400":
+          description: Parameter tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Forbidden (IP or role not allowed)
+
+  /v1/admin/logs/{id}:
+    get:
+      tags: [Admin]
+      summary: Detail satu log (termasuk body request dan response)
+      parameters:
+        - $ref: "#/components/parameters/AdminRole"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Detail log
+        "403":
+          description: Forbidden (IP or role not allowed)
+        "404":
+          description: Log tidak ditemukan

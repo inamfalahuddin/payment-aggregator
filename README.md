@@ -91,7 +91,7 @@ make down
 
    # Cek transaksi PENDING / PENDING_AMBIGUOUS yang menunggu callback/rekonsiliasi
    docker compose exec postgres psql -U aggregator -d payment_aggregator -c \
-     "SELECT vendor_code, status, COUNT(*) FROM transactions WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS') GROUP BY vendor_code, status;"
+     "SELECT vendor_code, status, COUNT(*) FROM transaction.inbound WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS') GROUP BY vendor_code, status;"
    ```
 
 3. **Monitoring Proses `worker`**:

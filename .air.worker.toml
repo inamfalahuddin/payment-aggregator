@@ -2,7 +2,8 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-  cmd = "go build -o ./tmp/worker ./cmd/worker"
+  # -buildvcs=false & -checklinkname=0: lihat .air.toml
+  cmd = "go build -buildvcs=false -ldflags=-checklinkname=0 -o ./tmp/worker ./cmd/worker"
   bin = "./tmp/worker"
   include_ext = ["go"]
   exclude_dir = ["tmp", "vendor", "test", "migrations", "deployments", ".git"]

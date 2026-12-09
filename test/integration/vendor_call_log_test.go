@@ -45,7 +45,7 @@ func (v vlogVendor) ParseWebhook([]byte) (domain.VendorWebhookEvent, error) {
 
 // TestVendorCallLog checks that a payment the vendor rejects is kept as FAILED,
 // and that every vendor call, successful or not, lands in that vendor's schema.
-// Requires TEST_DATABASE_DSN with migrations 000001 to 000006 applied.
+// Requires TEST_DATABASE_DSN with migrations 000001 to 000011 applied.
 func TestVendorCallLog(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_DSN")
 	if dsn == "" {
@@ -67,11 +67,11 @@ func TestVendorCallLog(t *testing.T) {
 			}
 		}
 		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT to_regclass('manjo.transaction_logs') IS NOT NULL`).Scan(&exists); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('vendor_manjo.logs_transaction') IS NOT NULL`).Scan(&exists); err != nil {
 			t.Fatal(err)
 		}
 		if !exists {
-			t.Fatal("manjo.transaction_logs must exist after EnsureSchema")
+			t.Fatal("vendor_manjo.logs_transaction must exist after EnsureSchema")
 		}
 	})
 
@@ -95,7 +95,7 @@ func TestVendorCallLog(t *testing.T) {
 
 		var status, vendorCode string
 		if err := pool.QueryRow(ctx,
-			`SELECT status, vendor_code FROM transactions WHERE order_id = $1`, orderID,
+			`SELECT status, vendor_code FROM transaction.inbound WHERE order_id = $1`, orderID,
 		).Scan(&status, &vendorCode); err != nil {
 			t.Fatalf("failed payment was not stored: %v", err)
 		}
@@ -106,7 +106,7 @@ func TestVendorCallLog(t *testing.T) {
 		var logStatus, logErr string
 		var attempt int
 		if err := pool.QueryRow(ctx,
-			`SELECT status, attempt, error_message FROM manjo.transaction_logs WHERE order_id = $1`, orderID,
+			`SELECT status, attempt, error_message FROM vendor_manjo.logs_transaction WHERE order_id = $1`, orderID,
 		).Scan(&logStatus, &attempt, &logErr); err != nil {
 			t.Fatalf("vendor call was not logged: %v", err)
 		}
@@ -130,7 +130,7 @@ func TestVendorCallLog(t *testing.T) {
 
 		var logStatus, refID string
 		if err := pool.QueryRow(ctx,
-			`SELECT status, vendor_ref_id FROM manjo.transaction_logs WHERE order_id = $1`, orderID,
+			`SELECT status, vendor_ref_id FROM vendor_manjo.logs_transaction WHERE order_id = $1`, orderID,
 		).Scan(&logStatus, &refID); err != nil {
 			t.Fatalf("vendor call was not logged: %v", err)
 		}
@@ -164,10 +164,10 @@ func vlogInput(orderID string) service.CreatePaymentInput {
 func cleanupVendorLogRows(t *testing.T, pool *pgxpool.Pool, orderID string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `DELETE FROM manjo.transaction_logs WHERE order_id = $1`, orderID); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM vendor_manjo.logs_transaction WHERE order_id = $1`, orderID); err != nil {
 		t.Logf("cleanup vendor logs: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM transactions WHERE order_id = $1`, orderID); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM transaction.inbound WHERE order_id = $1`, orderID); err != nil {
 		t.Logf("cleanup transactions: %v", err)
 	}
 }

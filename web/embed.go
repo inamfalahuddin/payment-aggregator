@@ -11,7 +11,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-//go:embed dashboard/index.html dashboard/login.html dashboard/app.css dashboard/js/*.js dashboard/js/pages/*.js
+//go:embed dashboard/index.html dashboard/login.html dashboard/app.css dashboard/pages.css dashboard/js/*.js dashboard/js/pages/*.js
 var files embed.FS
 
 var root = mustSub(files, "dashboard")

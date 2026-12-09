@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transaksi · Payment Aggregator</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <main>
+    <nav class="tabs" role="tablist" aria-label="Jenis transaksi">
+      <button type="button" role="tab" id="tab-in" aria-controls="panel-in" aria-selected="true" data-tab="in">Incoming</button>
+      <button type="button" role="tab" id="tab-out" aria-controls="panel-out" aria-selected="false" data-tab="out">Outgoing</button>
+    </nav>
+
+    <!-- Incoming: transaction.inbound -->
+    <section id="panel-in" role="tabpanel" aria-labelledby="tab-in">
+      <section class="toolbar">
+        <label>Rentang <select id="in-window">
+          <option value="1h">1 jam</option><option value="24h" selected>24 jam</option>
+          <option value="7d">7 hari</option><option value="30d">30 hari</option></select></label>
+        <label>Paid dari <input type="date" id="in-paid-from" title="Filter paid_at. Kosongkan untuk memakai Rentang"></label>
+        <label>Paid sampai <input type="date" id="in-paid-to" title="Filter paid_at, inklusif"></label>
+        <label>Cari <input type="search" id="in-q" placeholder="Order ID, ID transaksi, ref vendor" size="28"></label>
+        <label>Channel <select id="in-channel"><option value="">Semua channel</option></select></label>
+        <label>Vendor <select id="in-vendor"><option value="">Semua vendor</option></select></label>
+        <label>Status <select id="in-status">
+          <option value="">Semua status</option><option>SUCCESS</option><option>PENDING</option>
+          <option>PENDING_AMBIGUOUS</option><option>FAILED</option><option>EXPIRED</option>
+          <option>CANCELLED</option><option>REFUNDED</option><option>PARTIALLY_REFUNDED</option></select></label>
+        <button type="button" id="in-reload">Muat ulang</button>
+      </section>
+
+      <section class="card">
+        <header><h2>Incoming</h2></header>
+        <p class="msg error" id="msg-in"></p>
+        <div id="in-table"></div>
+        <nav class="pagination" id="in-pager" aria-label="Pagination incoming"></nav>
+      </section>
+    </section>
+
+    <!-- Outgoing: transaction.outbound -->
+    <section id="panel-out" role="tabpanel" aria-labelledby="tab-out" hidden>
+      <section class="toolbar">
+        <label>Rentang <select id="out-window">
+          <option value="1h">1 jam</option><option value="24h" selected>24 jam</option>
+          <option value="7d">7 hari</option><option value="30d">30 hari</option></select></label>
+        <label>Dibuat dari <input type="date" id="out-created-from" title="Filter created_at. Kosongkan untuk memakai Rentang"></label>
+        <label>Dibuat sampai <input type="date" id="out-created-to" title="Filter created_at, inklusif"></label>
+        <label>Vendor <select id="out-vendor"><option value="">Semua vendor</option></select></label>
+        <label>Status <select id="out-status">
+          <option value="">Semua status</option><option>PENDING</option><option>PROCESSING</option>
+          <option>SUCCESS</option><option>FAILED</option><option>PENDING_AMBIGUOUS</option></select></label>
+        <button type="button" id="out-reload">Muat ulang</button>
+      </section>
+
+      <section class="card">
+        <header><h2>Outgoing</h2></header>
+        <p class="msg error" id="msg-out"></p>
+        <div id="out-table"></div>
+        <nav class="pagination" id="out-pager" aria-label="Pagination outgoing"></nav>
+      </section>
+    </section>
+  </main>
+
+  <script type="module" src="js/transaksi.js"></script>
+</body>
+</html>

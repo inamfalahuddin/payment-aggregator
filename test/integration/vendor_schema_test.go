@@ -16,7 +16,7 @@ import (
 
 // TestVendorSchema checks that transactions.vendor_code only accepts vendors in
 // the vendors table, and that the startup sync makes configured vendors valid.
-// Requires TEST_DATABASE_DSN with migrations 000001 to 000005 applied.
+// Requires TEST_DATABASE_DSN with migrations 000001 to 000011 applied.
 func TestVendorSchema(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_DSN")
 	if dsn == "" {
@@ -87,7 +87,7 @@ func tryInsertTransaction(pool *pgxpool.Pool, vendorCode string) error {
 	defer cancel()
 	suffix := time.Now().Format("150405.000000000")
 	_, err := pool.Exec(ctx, `
-		INSERT INTO transactions (id, merchant_id, order_id, idempotency_key, vendor_code,
+		INSERT INTO transaction.inbound (id, merchant_id, order_id, idempotency_key, vendor_code,
 		                          payment_channel, amount, status, created_at, updated_at)
 		VALUES (gen_random_uuid(), 'mrc-schema-test', $1, $2, $3, 'QRIS', 1000, 'PENDING', NOW(), NOW())`,
 		"ord-"+suffix, "idem-"+suffix, vendorCode)

@@ -41,6 +41,13 @@ services:
       - ./migrations/000003_materialized_views.up.sql:/docker-entrypoint-initdb.d/03_materialized_views.sql:ro
       - ./migrations/000004_http_exchanges.up.sql:/docker-entrypoint-initdb.d/04_http_exchanges.sql:ro
       - ./migrations/000005_vendors_table.up.sql:/docker-entrypoint-initdb.d/05_vendors_table.sql:ro
+      - ./migrations/000006_channel_routing.up.sql:/docker-entrypoint-initdb.d/06_channel_routing.sql:ro
+      - ./migrations/000007_transaction_schema.up.sql:/docker-entrypoint-initdb.d/07_transaction_schema.sql:ro
+      - ./migrations/000008_vendor_schemas.up.sql:/docker-entrypoint-initdb.d/08_vendor_schemas.sql:ro
+      - ./migrations/000009_transaction_schema.up.sql:/docker-entrypoint-initdb.d/09_transaction_schema.sql:ro
+      - ./migrations/000010_merchants_schema.up.sql:/docker-entrypoint-initdb.d/10_merchants_schema.sql:ro
+      - ./migrations/000011_summary_schema.up.sql:/docker-entrypoint-initdb.d/11_summary_schema.sql:ro
+      - ./migrations/000012_transaction_payment_fields.up.sql:/docker-entrypoint-initdb.d/12_transaction_payment_fields.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aggregator -d payment_aggregator"]
       interval: 5s
@@ -135,6 +142,14 @@ services:
       XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
       DOKU_CLIENT_ID: ${DOKU_CLIENT_ID:-}
       DOKU_SECRET_KEY: ${DOKU_SECRET_KEY:-}
+      DOKU_BASE_URL: ${DOKU_BASE_URL:-https://api-sandbox.doku.com}
+      DOKU_QRIS_BASE_URL: ${DOKU_QRIS_BASE_URL:-https://api-sandbox.doku.com}
+      DOKU_QRIS_CLIENT_ID: ${DOKU_QRIS_CLIENT_ID:-}
+      DOKU_QRIS_CLIENT_SECRET: ${DOKU_QRIS_CLIENT_SECRET:-}
+      DOKU_QRIS_PRIVATE_KEY_PATH: /etc/payment-aggregator/secrets/doku_qris_private.pem
+      DOKU_QRIS_MERCHANT_ID: ${DOKU_QRIS_MERCHANT_ID:-}
+      DOKU_QRIS_TERMINAL_ID: ${DOKU_QRIS_TERMINAL_ID:-}
+      DOKU_QRIS_POSTAL_CODE: ${DOKU_QRIS_POSTAL_CODE:-12345}
       MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
       VENDORS_ENABLED: ${VENDORS_ENABLED:-}
       VENDORS_DEFAULT: ${VENDORS_DEFAULT:-}
@@ -142,6 +157,8 @@ services:
       MANJO_CLIENT_SECRET: ${MANJO_CLIENT_SECRET:-}
       MANJO_MERCHANT_ID: ${MANJO_MERCHANT_ID:-}
       MANJO_PRIVATE_KEY: ${MANJO_PRIVATE_KEY:-}
+    volumes:
+      - ./secrets:/etc/payment-aggregator/secrets:ro
     ports:
       - "${API_HOST_PORT:-8080}:8080"
       - "6060:6060"
@@ -180,6 +197,14 @@ services:
       XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
       DOKU_CLIENT_ID: ${DOKU_CLIENT_ID:-}
       DOKU_SECRET_KEY: ${DOKU_SECRET_KEY:-}
+      DOKU_BASE_URL: ${DOKU_BASE_URL:-https://api-sandbox.doku.com}
+      DOKU_QRIS_BASE_URL: ${DOKU_QRIS_BASE_URL:-https://api-sandbox.doku.com}
+      DOKU_QRIS_CLIENT_ID: ${DOKU_QRIS_CLIENT_ID:-}
+      DOKU_QRIS_CLIENT_SECRET: ${DOKU_QRIS_CLIENT_SECRET:-}
+      DOKU_QRIS_PRIVATE_KEY_PATH: /etc/payment-aggregator/secrets/doku_qris_private.pem
+      DOKU_QRIS_MERCHANT_ID: ${DOKU_QRIS_MERCHANT_ID:-}
+      DOKU_QRIS_TERMINAL_ID: ${DOKU_QRIS_TERMINAL_ID:-}
+      DOKU_QRIS_POSTAL_CODE: ${DOKU_QRIS_POSTAL_CODE:-12345}
       MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
       VENDORS_ENABLED: ${VENDORS_ENABLED:-}
       VENDORS_DEFAULT: ${VENDORS_DEFAULT:-}
@@ -187,6 +212,8 @@ services:
       MANJO_CLIENT_SECRET: ${MANJO_CLIENT_SECRET:-}
       MANJO_MERCHANT_ID: ${MANJO_MERCHANT_ID:-}
       MANJO_PRIVATE_KEY: ${MANJO_PRIVATE_KEY:-}
+    volumes:
+      - ./secrets:/etc/payment-aggregator/secrets:ro
     depends_on:
       pgbouncer:
         condition: service_started

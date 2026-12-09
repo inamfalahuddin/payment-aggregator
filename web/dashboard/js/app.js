@@ -1,13 +1,16 @@
 // Entry point: hash routing, the metrics poll, and the top-bar controls.
 import { createMonitor } from './monitor.js';
 import { getAdminRole, setAdminRole } from './api.js';
-import * as overview from './pages/overview.js';
-import * as broker from './pages/broker.js';
+import * as monitoring from './pages/monitoring.js';
+import * as transaksi from './pages/transaksi.js';
+import * as logs from './pages/logs.js';
 import * as vendor from './pages/vendor.js';
 import * as channel from './pages/channel.js';
-import * as transaksi from './pages/transaksi.js';
+import * as merchants from './pages/merchants.js';
 
-const PAGES = { ikhtisar: overview, transaksi, broker, vendor, channel };
+const PAGES = { monitoring, transaksi, merchants, logs, vendor, channel };
+// Tautan lama tetap berfungsi: Ikhtisar dan Broker sekarang ada di halaman Monitoring.
+const ALIASES = { ikhtisar: 'monitoring', broker: 'monitoring' };
 const root = document.getElementById('page');
 const statusEl = document.getElementById('status');
 const roleEl = document.getElementById('role');
@@ -30,8 +33,8 @@ const monitor = createMonitor({
 });
 
 function route() {
-  const requested = location.hash.replace(/^#\/?/, '') || 'ikhtisar';
-  const name = PAGES[requested] ? requested : 'ikhtisar';
+  const requested = location.hash.replace(/^#\/?/, '') || 'monitoring';
+  const name = PAGES[requested] ? requested : (ALIASES[requested] ?? 'monitoring');
   if (name === currentName) return;
   current?.destroy?.();
   currentName = name;

@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestTransactionLedger checks that transaction.inbound_entity mirrors every
-// payment through its lifecycle, and that a settled row is frozen.
-// Requires TEST_DATABASE_DSN with migrations 000001 to 000007 applied.
+// TestTransactionLedger checks that transaction.inbound records every payment through
+// its lifecycle, and that a settled row keeps the net amount it was settled with.
+// Requires TEST_DATABASE_DSN with migrations 000001 to 000011 applied.
 func TestTransactionLedger(t *testing.T) {
 	pool := ledgerPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -29,52 +29,87 @@ func TestTransactionLedger(t *testing.T) {
 	txID := uuid.New()
 	created := time.Date(2026, 12, 6, 17, 30, 0, 0, time.UTC) // 00:30 WIB on 2026-12-07
 
-	mustExec(t, pool, `INSERT INTO transactions (id, merchant_id, order_id, idempotency_key, vendor_code,
+	mustExec(t, pool, `INSERT INTO transaction.inbound (id, merchant_id, order_id, idempotency_key, vendor_code,
 		payment_channel, amount, fee_amount, currency, status, created_at, updated_at)
 		VALUES ($1, $2, 'ord-l', $3, 'MANJO', 'QRIS', 100000, 700, 'IDR', 'PENDING', $4, $4)`,
 		txID, merchant, "idem-"+suffix, created)
 
-	t.Run("pending payment is recorded as not eligible", func(t *testing.T) {
-		assertInbound(t, pool, txID, "PENDING", "NOT_ELIGIBLE", 99300, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
+	t.Run("pending payment is not eligible for settlement", func(t *testing.T) {
+		assertInbound(t, pool, txID, "NOT_ELIGIBLE", 99300, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
 	})
 
-	mustExec(t, pool, `UPDATE transactions SET status = 'SUCCESS', paid_at = NOW(), updated_at = NOW() WHERE id = $1 AND created_at = $2`, txID, created)
+	mustExec(t, pool, `UPDATE transaction.inbound SET status = 'SUCCESS', paid_at = NOW(), updated_at = NOW() WHERE id = $1 AND created_at = $2`, txID, created)
 
 	t.Run("successful payment becomes pending settlement", func(t *testing.T) {
-		assertInbound(t, pool, txID, "SUCCESS", "PENDING", 99300, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
+		assertInbound(t, pool, txID, "PENDING", 99300, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
 	})
 
 	outboundID := uuid.New()
-	mustExec(t, pool, `INSERT INTO transaction.outbound_entity (id, type, merchant_id, vendor_code, period_date,
+	mustExec(t, pool, `INSERT INTO transaction.outbound (id, type, merchant_id, vendor_code, period_date,
 		gross_amount, fee_amount, net_amount, currency, status)
 		VALUES ($1, 'SETTLEMENT', $2, 'MANJO', '2026-12-07', 100000, 700, 99300, 'IDR', 'PENDING')`,
 		outboundID, merchant)
-	mustExec(t, pool, `UPDATE transaction.inbound_entity SET outbound_id = $1, status = 'SETTLED' WHERE transaction_id = $2`,
-		outboundID, txID)
+	mustExec(t, pool, `UPDATE transaction.inbound SET settled_at = NOW(), settled_task_id = 'settle-test', settlement_status = 'SETTLED' WHERE id = $1 AND created_at = $2`,
+		txID, created)
 
-	mustExec(t, pool, `UPDATE transactions SET status = 'REFUNDED', refunded_amount = 100000, updated_at = NOW()
+	mustExec(t, pool, `UPDATE transaction.inbound SET status = 'REFUNDED', refunded_amount = 100000, updated_at = NOW()
 		WHERE id = $1 AND created_at = $2`, txID, created)
 
-	t.Run("settled row keeps its settlement snapshot after refund", func(t *testing.T) {
-		var status string
-		var refunded, net int64
-		if err := pool.QueryRow(ctx, `SELECT status, refunded_amount, net_amount FROM transaction.inbound_entity WHERE transaction_id = $1`,
-			txID).Scan(&status, &refunded, &net); err != nil {
+	t.Run("settled row keeps its net amount after refund", func(t *testing.T) {
+		var settlement string
+		var net, refunded int64
+		if err := pool.QueryRow(ctx, `SELECT settlement_status, net_amount, refunded_amount FROM transaction.inbound
+			WHERE id = $1 AND created_at = $2`, txID, created).Scan(&settlement, &net, &refunded); err != nil {
 			t.Fatal(err)
 		}
-		if status != "SETTLED" || refunded != 0 || net != 99300 {
-			t.Fatalf("settled row changed: status=%s refunded=%d net=%d", status, refunded, net)
+		if settlement != "SETTLED" || net != 99300 {
+			t.Fatalf("settled row changed: settlement=%s net=%d", settlement, net)
+		}
+		// The payment itself does record the refund; only the settled net is frozen.
+		if refunded != 100000 {
+			t.Fatalf("refunded_amount on the payment = %d, want 100000", refunded)
 		}
 	})
 
-	t.Run("failed payment is recorded as not eligible", func(t *testing.T) {
+	t.Run("failed payment is not eligible for settlement", func(t *testing.T) {
 		failedID := uuid.New()
-		mustExec(t, pool, `INSERT INTO transactions (id, merchant_id, order_id, idempotency_key, vendor_code,
+		mustExec(t, pool, `INSERT INTO transaction.inbound (id, merchant_id, order_id, idempotency_key, vendor_code,
 			payment_channel, amount, currency, status, created_at, updated_at)
 			VALUES ($1, $2, 'ord-f', $3, 'MANJO', 'QRIS', 5000, 'IDR', 'FAILED', NOW(), NOW())`,
 			failedID, merchant, "idem-f-"+suffix)
-		assertInbound(t, pool, failedID, "FAILED", "NOT_ELIGIBLE", 5000, time.Time{})
+		var settlement string
+		if err := pool.QueryRow(ctx, `SELECT settlement_status FROM transaction.inbound WHERE id = $1`, failedID).Scan(&settlement); err != nil {
+			t.Fatal(err)
+		}
+		if settlement != "NOT_ELIGIBLE" {
+			t.Fatalf("failed payment settlement_status = %s, want NOT_ELIGIBLE", settlement)
+		}
 	})
+}
+
+// TestTransactionSchemaNames checks that the old names are gone: public.transactions
+// moved to transaction.inbound, and the mirror table is removed.
+func TestTransactionSchemaNames(t *testing.T) {
+	pool := ledgerPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var inbound, outbound, oldPublic, mirror *string
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('transaction.inbound')::text,
+		to_regclass('transaction.outbound')::text,
+		to_regclass('public.transactions')::text,
+		to_regclass('transaction.inbound_entity')::text`).Scan(&inbound, &outbound, &oldPublic, &mirror); err != nil {
+		t.Fatal(err)
+	}
+	if inbound == nil || outbound == nil {
+		t.Fatal("transaction.inbound and transaction.outbound must exist")
+	}
+	if oldPublic != nil {
+		t.Fatalf("public.transactions must not exist, found %s", *oldPublic)
+	}
+	if mirror != nil {
+		t.Fatalf("transaction.inbound_entity must not exist, found %s", *mirror)
+	}
 }
 
 // TestVendorCallLogKeepsRawExchange checks that the vendor log stores the
@@ -124,7 +159,7 @@ func TestVendorCallLogKeepsRawExchange(t *testing.T) {
 	var reqBody, respBody []byte
 	if err := pool.QueryRow(ctx, `SELECT request_method, request_url, request_headers::text, request_body,
 		response_headers::text, response_body, curl_command
-		FROM xendit.transaction_logs WHERE transaction_id = $1`, txID).
+		FROM vendor_xendit.logs_transaction WHERE transaction_id = $1`, txID).
 		Scan(&method, &url, &reqHeaders, &reqBody, &respHeaders, &respBody, &curlStored); err != nil {
 		t.Fatal(err)
 	}
@@ -168,21 +203,21 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-// assertInbound checks the mirrored row. A zero settlementDate skips that check.
-func assertInbound(t *testing.T, pool *pgxpool.Pool, txID uuid.UUID, txStatus, status string, net int64, settlementDate time.Time) {
+// assertInbound checks the settlement view of one payment. A zero settlementDate skips that check.
+func assertInbound(t *testing.T, pool *pgxpool.Pool, txID uuid.UUID, settlementStatus string, net int64, settlementDate time.Time) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var gotTx, gotStatus string
+	var gotStatus string
 	var gotNet int64
 	var gotDate time.Time
-	if err := pool.QueryRow(ctx, `SELECT transaction_status, status, net_amount, settlement_date
-		FROM transaction.inbound_entity WHERE transaction_id = $1`, txID).
-		Scan(&gotTx, &gotStatus, &gotNet, &gotDate); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT settlement_status, net_amount, settlement_date
+		FROM transaction.inbound WHERE id = $1`, txID).
+		Scan(&gotStatus, &gotNet, &gotDate); err != nil {
 		t.Fatalf("inbound row for %s: %v", txID, err)
 	}
-	if gotTx != txStatus || gotStatus != status || gotNet != net {
-		t.Fatalf("inbound: tx=%s status=%s net=%d, want tx=%s status=%s net=%d", gotTx, gotStatus, gotNet, txStatus, status, net)
+	if gotStatus != settlementStatus || gotNet != net {
+		t.Fatalf("inbound: settlement=%s net=%d, want settlement=%s net=%d", gotStatus, gotNet, settlementStatus, net)
 	}
 	if !settlementDate.IsZero() && !gotDate.Equal(settlementDate) {
 		t.Fatalf("settlement_date = %s, want %s", gotDate.Format("2006-01-02"), settlementDate.Format("2006-01-02"))

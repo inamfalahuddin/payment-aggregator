@@ -21,16 +21,16 @@ const (
 )
 
 var (
-	ErrNotFound                = errors.New("resource not found")
-	ErrInvalidStateTransition  = errors.New("invalid transaction state transition")
-	ErrValidation              = errors.New("validation failed")
-	ErrVendorUnavailable       = errors.New("vendor temporarily unavailable")
-	ErrUnauthorized            = errors.New("unauthorized")
-	ErrForbidden               = errors.New("forbidden")
-	ErrReplayDetected          = errors.New("replay attack detected")
-	ErrTimestampExpired        = errors.New("timestamp expired")
-	ErrIdempotencyConflict     = errors.New("idempotency key reused with different payload")
-	ErrIdempotencyInProgress   = errors.New("request with same idempotency key is in progress")
+	ErrNotFound               = errors.New("resource not found")
+	ErrInvalidStateTransition = errors.New("invalid transaction state transition")
+	ErrValidation             = errors.New("validation failed")
+	ErrVendorUnavailable      = errors.New("vendor temporarily unavailable")
+	ErrUnauthorized           = errors.New("unauthorized")
+	ErrForbidden              = errors.New("forbidden")
+	ErrReplayDetected         = errors.New("replay attack detected")
+	ErrTimestampExpired       = errors.New("timestamp expired")
+	ErrIdempotencyConflict    = errors.New("idempotency key reused with different payload")
+	ErrIdempotencyInProgress  = errors.New("request with same idempotency key is in progress")
 )
 
 type Transaction struct {
@@ -46,11 +46,16 @@ type Transaction struct {
 	RefundedAmount int64             `json:"refunded_amount"`
 	Currency       string            `json:"currency"`
 	Status         TransactionStatus `json:"status"`
-	PaymentCode    string            `json:"payment_code,omitempty"`
-	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`
-	PaidAt         *time.Time        `json:"paid_at,omitempty"`
-	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
+	// PaymentCode is the raw instrument the customer pays with: the QR string (QRIS) or
+	// the virtual account number. It is never a checkout link.
+	PaymentCode   string `json:"payment_code,omitempty"`
+	PaymentMethod string `json:"payment_method,omitempty"` // QRIS, VIRTUAL_ACCOUNT_BNI, CHECKOUT_LINK, ...
+	// PaymentURL is a hosted checkout page, set only when the vendor returned one.
+	PaymentURL string     `json:"payment_url,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	PaidAt     *time.Time `json:"paid_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 type Merchant struct {

@@ -24,6 +24,12 @@ func registerAdminRoutes(v1 fiber.Router, deps Dependencies) {
 
 	admin.Get("/transactions/summary", deps.AdminQueryHandler.Summary)
 	admin.Get("/transactions", deps.AdminQueryHandler.Transactions)
+	// Operator actions on any merchant's payment: expire a QR, or refund it.
+	admin.Get("/transactions/:id/vendor-calls", deps.AdminQueryHandler.VendorCalls)
+	admin.Get("/merchants", deps.AdminQueryHandler.Merchants)
+	admin.Post("/transactions/:id/cancel", deps.PaymentHandler.AdminCancel)
+	admin.Post("/transactions/:id/refund", deps.PaymentHandler.AdminRefund)
+	admin.Get("/outbound", deps.AdminQueryHandler.Outbounds)
 	admin.Get("/logs", deps.AdminQueryHandler.Logs)
 	admin.Get("/logs/:id", deps.AdminQueryHandler.LogDetail)
 }

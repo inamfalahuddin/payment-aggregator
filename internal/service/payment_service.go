@@ -108,6 +108,8 @@ func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInpu
 		Currency:       in.Currency,
 		Status:         status,
 		PaymentCode:    vResp.PaymentCode,
+		PaymentMethod:  vResp.PaymentMethod,
+		PaymentURL:     vResp.PaymentURL,
 		ExpiresAt:      expiresAt,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -187,11 +189,44 @@ func (s *PaymentService) ListPayments(ctx context.Context, merchantID, status, c
 	return items, nextCursor, nil
 }
 
+// CancelPayment is the merchant path: the transaction must belong to merchantID.
 func (s *PaymentService) CancelPayment(ctx context.Context, merchantID string, id uuid.UUID) (*domain.Transaction, error) {
 	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
 	if err != nil {
 		return nil, err
 	}
+	return s.cancel(ctx, txData)
+}
+
+// AdminCancelPayment is the operator path: the transaction is found for any merchant.
+func (s *PaymentService) AdminCancelPayment(ctx context.Context, id uuid.UUID) (*domain.Transaction, error) {
+	txData, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.cancel(ctx, txData)
+}
+
+// RefundPayment is the merchant path: the transaction must belong to merchantID.
+func (s *PaymentService) RefundPayment(ctx context.Context, merchantID string, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	return s.refund(ctx, txData, amount, reason)
+}
+
+// AdminRefundPayment is the operator path: the transaction is found for any merchant.
+func (s *PaymentService) AdminRefundPayment(ctx context.Context, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+	txData, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.refund(ctx, txData, amount, reason)
+}
+
+// cancel expires the vendor's QR, then records CANCELLED. Both merchant and operator paths end here.
+func (s *PaymentService) cancel(ctx context.Context, txData *domain.Transaction) (*domain.Transaction, error) {
 	if !txData.Status.CanTransitionTo(domain.StatusCancelled) {
 		return nil, domain.ErrInvalidStateTransition
 	}
@@ -202,20 +237,17 @@ func (s *PaymentService) CancelPayment(ctx context.Context, merchantID string, i
 	if err := entry.Vendor.CancelPayment(ctx, txData.VendorRefID); err != nil {
 		return nil, err
 	}
-	if err := s.repo.UpdateStatusAndRefund(ctx, id, merchantID, domain.StatusCancelled, 0); err != nil {
+	if err := s.repo.UpdateStatusAndRefund(ctx, txData.ID, txData.MerchantID, domain.StatusCancelled, 0); err != nil {
 		return nil, err
 	}
 	txData.Status = domain.StatusCancelled
 	return txData, nil
 }
 
-func (s *PaymentService) RefundPayment(ctx context.Context, merchantID string, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+// refund sends the refund to the vendor, then records it. Both merchant and operator paths end here.
+func (s *PaymentService) refund(ctx context.Context, txData *domain.Transaction, amount int64, reason string) (*domain.Transaction, error) {
 	if amount <= 0 {
 		return nil, fmt.Errorf("%w: refund amount must be > 0", domain.ErrValidation)
-	}
-	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
-	if err != nil {
-		return nil, err
 	}
 	if txData.RefundedAmount+amount > txData.Amount {
 		return nil, fmt.Errorf("%w: refund exceeds remaining amount", domain.ErrValidation)
@@ -234,7 +266,7 @@ func (s *PaymentService) RefundPayment(ctx context.Context, merchantID string, i
 	if err := entry.Vendor.RefundPayment(ctx, txData.VendorRefID, amount, reason); err != nil {
 		return nil, err
 	}
-	if err := s.repo.UpdateStatusAndRefund(ctx, id, merchantID, nextStatus, amount); err != nil {
+	if err := s.repo.UpdateStatusAndRefund(ctx, txData.ID, txData.MerchantID, nextStatus, amount); err != nil {
 		return nil, err
 	}
 	txData.Status = nextStatus

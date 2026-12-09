@@ -1,12 +1,12 @@
 # Settlement H+1 dan Disbursement
 
-- **Status:** Draf, menunggu persetujuan dan konfirmasi asumsi
-- **Tanggal:** 2026-12-07
-- **Cakupan:** Schema `transaction` (tabel `inbound_entity` dan `outbound_entity`), job settlement H+1, dan disbursement lewat XENDIT
+- **Status:** Draf, model data sudah diimplementasikan (migrasi 000007–000011). Job settlement dan disbursement belum dibuat.
+- **Tanggal:** 2026-12-07 (diperbarui 2026-12-08 mengikuti restrukturisasi schema)
+- **Cakupan:** Schema `transaction` (tabel `inbound` dan `outbound`), job settlement H+1, dan disbursement lewat XENDIT
 
 ## 1. Latar belakang
 
-Saat ini `transactions` hanya mencatat pembayaran masuk (inbound). Belum ada pencatatan dana yang harus dicairkan ke merchant, dan belum ada cara mencairkannya. Dokumen ini menambahkan:
+Saat ini `transaction.inbound` mencatat pembayaran masuk, termasuk status settlement-nya. Belum ada job yang membentuk settlement, dan belum ada cara mencairkannya. Dokumen ini menambahkan:
 
 - Pencatatan transaksi masuk dan keluar dalam schema `transaction`.
 - Job harian yang membuat settlement untuk transaksi H-1 (H+1 dari sisi transaksi).
@@ -16,11 +16,13 @@ Saat ini `transactions` hanya mencatat pembayaran masuk (inbound). Belum ada pen
 
 | Topik | Keputusan |
 |---|---|
-| Bentuk tabel | Dua tabel terpisah dalam schema `transaction`: `inbound_entity` dan `outbound_entity` |
-| Granularitas settlement | Per merchant per hari |
+| Bentuk tabel | `transaction.inbound` (pembayaran masuk, sumber kebenaran) dan `transaction.outbound` (settlement dan disbursement) |
+| Mirror tabel | Tidak ada. Draf awal memakai `inbound_entity` sebagai salinan `public.transactions`; ini dihapus, dan field settlement dipindah ke `transaction.inbound` |
+| Granularitas settlement | Per merchant per vendor per hari |
 | Pencairan | Dikirim ke vendor (disbursement) |
 | Vendor disbursement | XENDIT |
 | Lokasi job | Worker yang sudah ada (`cmd/worker`) |
+| Saldo | Riwayat di `summary.balance_ledger`, saldo di `merchants.balances` (tidak boleh negatif) |
 
 ## 3. Pendekatan
 
@@ -32,82 +34,78 @@ Saat ini `transactions` hanya mencatat pembayaran masuk (inbound). Belum ada pen
 
 ## 4. Model data
 
-Schema: `transaction`.
+### 4.1 `transaction.inbound`
 
-### 4.1 `transaction.inbound_entity`
+Satu baris per pembayaran, apa pun statusnya. Tabel ini adalah tabel `transactions` yang dipindah schema-nya; kolom pembayaran tidak berubah. Kolom settlement ditambahkan dan dihitung oleh trigger `trg_inbound_settlement_fields` saat baris dibuat, dan setiap kali `status` atau nominal berubah.
 
-Satu baris per transaksi, apa pun statusnya (SUCCESS, FAILED, PENDING, dan seterusnya). Baris dibuat oleh trigger pada `public.transactions`, jadi transaksi gagal tetap tercatat. Hanya baris dengan `status = 'PENDING'` yang dipilih job settlement.
+Partisi bulanan (`inbound_2026_12`, `inbound_2027_01`, `inbound_default`) ada di bawah tabel ini.
 
 | Kolom | Tipe | Keterangan |
 |---|---|---|
-| `id` | UUID, PK | Dibuat saat baris dibuat |
-| `transaction_id` | UUID, UNIQUE | Referensi ke `public.transactions.id`. Tanpa foreign key karena `transactions` adalah tabel partisi dengan PK `(id, created_at)` |
-| `merchant_id` | VARCHAR(32) | |
-| `vendor_code` | VARCHAR(16) | Referensi logis ke `vendors.code` |
-| `gross_amount` | BIGINT | Nilai transaksi (`transactions.amount`) |
-| `fee_amount` | BIGINT | Fee (`transactions.fee_amount`) |
-| `refunded_amount` | BIGINT | Refund yang sudah diketahui saat settlement dihitung |
-| `net_amount` | BIGINT | `gross_amount - fee_amount - refunded_amount` |
-| `currency` | CHAR(3) | |
-| `settlement_date` | DATE | Tanggal transaksi (H-1 saat job berjalan) |
-| `outbound_id` | UUID, NULL | Diisi saat baris ini dimasukkan ke settlement |
-| `transaction_status` | VARCHAR(24) | Cerminan `transactions.status` (PENDING, FAILED, SUCCESS, dan seterusnya) |
-| `status` | VARCHAR(16) | `NOT_ELIGIBLE` (transaksi belum sukses atau gagal), `PENDING` (menunggu settlement), atau `SETTLED` (sudah masuk outbound, beku) |
-| `created_at` | TIMESTAMPTZ | |
+| `id`, `merchant_id`, `order_id`, `vendor_code`, `payment_channel` | | Kolom pembayaran (lihat `000001`) |
+| `amount`, `fee_amount`, `refunded_amount`, `currency`, `status` | | Kolom pembayaran. `refunded_amount` berubah saat ada refund |
+| `settlement_status` | VARCHAR(16) | `NOT_ELIGIBLE` (belum sukses), `PENDING` (menunggu settlement), `SETTLED` (sudah masuk outbound, beku) |
+| `settlement_date` | DATE | Tanggal transaksi dalam WIB |
+| `net_amount` | BIGINT | `amount - fee_amount - refunded_amount` saat dihitung. Beku setelah `SETTLED` |
+| `settled_at` | TIMESTAMPTZ, NULL | Waktu baris menjadi `SETTLED` |
+| `settled_task_id` | VARCHAR(64), NULL | ID task job settlement yang memasukkan baris ini. Tidak ada FK ke `transaction.outbound` |
 
-Indeks: `(merchant_id, settlement_date)`, `(status)`, `(outbound_id)`.
+Aturan trigger:
+- Baris `SETTLED` tidak pernah dihitung ulang. Refund setelah settlement mengubah `refunded_amount` pada pembayaran, tetapi `net_amount` tetap nilai saat settlement dibentuk.
+- Update lain yang tidak mengubah status atau nominal (misalnya job yang mengisi `settlement_status`) dibiarkan apa adanya.
 
-### 4.2 `transaction.outbound_entity`
+Indeks: `(merchant_id, settlement_date)`, `(settlement_date, merchant_id) WHERE settlement_status = 'PENDING'`.
 
-Satu baris per settlement atau disbursement.
+### 4.2 `transaction.outbound`
+
+Satu baris per settlement atau disbursement. Dulu bernama `outbound_entity`.
 
 | Kolom | Tipe | Keterangan |
 |---|---|---|
 | `id` | UUID, PK | Dipakai sebagai `external_id` ke vendor |
 | `type` | VARCHAR(16) | `SETTLEMENT` atau `DISBURSE` |
 | `merchant_id` | VARCHAR(32) | |
-| `vendor_code` | VARCHAR(16) | |
+| `vendor_code` | VARCHAR(16) | FK ke `vendors` |
 | `period_date` | DATE | Tanggal transaksi yang dicakup |
-| `gross_amount` | BIGINT | Jumlah gross semua inbound yang tertaut |
-| `fee_amount` | BIGINT | |
-| `net_amount` | BIGINT | Nominal yang dicairkan |
+| `gross_amount`, `fee_amount`, `net_amount` | BIGINT | Nominal settlement |
 | `currency` | CHAR(3) | |
-| `destination_bank_code` | VARCHAR(32) | Snapshot rekening saat settlement dibuat |
-| `destination_account_no` | VARCHAR(64) | Snapshot rekening saat settlement dibuat |
-| `destination_account_name` | VARCHAR(128) | Snapshot rekening saat settlement dibuat |
+| `destination_bank_code`, `destination_account_no`, `destination_account_name` | | Snapshot rekening saat settlement dibuat |
 | `status` | VARCHAR(24) | `PENDING`, `PROCESSING`, `SUCCESS`, `FAILED`, `PENDING_AMBIGUOUS` |
 | `attempt` | SMALLINT | Jumlah pemanggilan ke vendor |
-| `vendor_ref_id` | VARCHAR(128) | Referensi disbursement dari vendor |
-| `last_error` | TEXT | |
+| `vendor_ref_id`, `last_error` | | Referensi disbursement dari vendor dan error terakhir |
 | `created_at`, `updated_at` | TIMESTAMPTZ | |
 
 Constraint: `UNIQUE (type, merchant_id, vendor_code, period_date)`. Job yang diulang tidak akan membuat settlement ganda.
 
-### 4.3 Tabel baru: `merchant_bank_accounts`
+### 4.3 `merchants` (akun dan saldo)
 
-Tabel `merchants` belum menyimpan data rekening. Tabel baru ini diperlukan agar disbursement punya tujuan.
+| Tabel | Isi |
+|---|---|
+| `merchants.accounts` | Akun merchant (dulu `public.merchants`) |
+| `merchants.balances` | `active_balance` dan `settle_balance`, keduanya `CHECK (>= 0)` |
+| `merchants.payment_networks` | Vendor dan channel yang dipakai merchant. Diisi awal dari transaksi yang sudah ada |
 
-| Kolom | Tipe | Keterangan |
-|---|---|---|
-| `merchant_id` | VARCHAR(32), PK | Referensi ke `merchants.id` |
-| `bank_code` | VARCHAR(32) | |
-| `account_no` | VARCHAR(64) | |
-| `account_name` | VARCHAR(128) | |
-| `status` | VARCHAR(16) | `ACTIVE` atau `INACTIVE` |
-| `updated_at` | TIMESTAMPTZ | |
+Rekening merchant untuk disbursement belum termasuk migrasi ini. Lihat pertanyaan terbuka nomor 2.
 
-Rekening hanya dibaca dan di-snapshot saat settlement dibuat. Perubahan rekening setelah itu tidak mengubah settlement yang sudah ada.
+### 4.4 `summary`
+
+| Tabel | Isi |
+|---|---|
+| `summary.settle_histories` | Setiap perubahan status settlement atau disbursement (`from_status`, `to_status`, `attempt`, `vendor_ref_id`, `last_error`). Ditulis dalam transaksi yang sama dengan perubahan status |
+| `summary.balance_ledger` | Setiap kredit atau debit saldo (`direction`, `bucket`, `amount`, `balance_after`, referensi). Ditulis bersama perubahan `merchants.balances` dalam satu transaksi |
+| `summary.mv_monthly_settlement` | Ringkasan bulanan, dipindah dari `public` |
 
 ## 5. Alur job settlement H+1
 
 Job berjalan di worker sekitar pukul 01:00 WIB. Tanggal yang diproses adalah H-1 (zona waktu `Asia/Jakarta`).
 
-1. **Ingest inbound.** Tidak perlu job. Trigger pada `public.transactions` mencatat setiap transaksi (semua status) ke `inbound_entity`, dan menjaga `transaction_status` serta `status` tetap sinkron. Payment path tidak diubah.
+1. **Ingest inbound.** Tidak perlu job. Pembayaran sudah tercatat di `transaction.inbound` dengan `settlement_status` yang dihitung trigger. Payment path tidak diubah.
 2. **Bentuk settlement.** Per `(merchant_id, vendor_code)`, dalam satu transaksi database:
-   - buat baris `outbound_entity` dengan `type = SETTLEMENT` dan `status = PENDING`, dengan `ON CONFLICT` pada kunci unik;
-   - tautkan semua inbound `PENDING` tanggal tersebut ke `outbound_id` dan ubah statusnya menjadi `SETTLED`.
-3. **Disbursement.** Untuk setiap `outbound_entity` `SETTLEMENT` berstatus `PENDING`:
-   - ubah status menjadi `PROCESSING` dan tambahkan `attempt`;
+   - buat baris `transaction.outbound` dengan `type = SETTLEMENT` dan `status = PENDING`, dengan `ON CONFLICT` pada kunci unik;
+   - ubah semua inbound `PENDING` tanggal tersebut menjadi `SETTLED`, isi `settled_at` dan `settled_task_id`;
+   - tulis `summary.settle_histories` untuk status awal.
+3. **Disbursement.** Untuk setiap `outbound` `SETTLEMENT` berstatus `PENDING`:
+   - ubah status menjadi `PROCESSING` dan tambahkan `attempt`, lalu catat di `summary.settle_histories`;
    - panggil API disbursement XENDIT dengan `external_id = outbound.id`;
    - sukses: status `SUCCESS` dan simpan `vendor_ref_id`;
    - ditolak vendor: status `FAILED` dan simpan `last_error`;
@@ -127,6 +125,7 @@ Adapter `xendit` belum punya fitur disbursement. Yang perlu ditambahkan:
 - Pemetaan respons ke status internal.
 - Pemetaan kode bank internal ke kode bank XENDIT.
 - Tes dengan server mock.
+- Pencatatan panggilan dan callback di `vendor_xendit.logs_transaction` dan `vendor_xendit.logs_callback` (sudah tersedia).
 
 Endpoint, field, dan kode bank harus dicek ke dokumentasi resmi XENDIT sebelum implementasi. Dokumen ini belum memverifikasinya.
 
@@ -139,11 +138,12 @@ Endpoint, field, dan kode bank harus dicek ke dokumentasi resmi XENDIT sebelum i
 | Vendor menolak disbursement | `FAILED`. Tidak di-retry otomatis dengan `external_id` baru |
 | Timeout ke vendor | `PENDING_AMBIGUOUS`, ditangani rekonsiliasi |
 | Job gagal di tengah | Transaksi database menjaga konsistensi tahap 2. Tahap 3 dilanjutkan pada run berikutnya |
+| Saldo akan negatif | Ditolak oleh `CHECK` pada `merchants.balances`, dilaporkan sebagai error validasi |
 
 ## 9. Pengujian
 
-- **Unit:** perhitungan `net_amount` termasuk refund; pemetaan respons XENDIT ke status internal.
-- **Integrasi (Postgres):** ingest inbound idempotent; pembentukan settlement idempotent; constraint unik; alur `PENDING` ke `SUCCESS` dan `FAILED`.
+- **Unit:** perhitungan `net_amount` termasuk refund; pemetaan respons XENDIT ke status internal; normalisasi nomor HP dan nomor rekening.
+- **Integrasi (Postgres):** pembayaran sukses menjadi `PENDING`; baris `SETTLED` beku setelah refund; pembentukan settlement idempotent; constraint unik; saldo tidak negatif; riwayat settlement dan ledger saldo tercatat.
 - **Integrasi (mock XENDIT):** `external_id` sama saat pemanggilan ulang; timeout menghasilkan `PENDING_AMBIGUOUS`.
 
 ## 10. Di luar cakupan
@@ -152,10 +152,12 @@ Endpoint, field, dan kode bank harus dicek ke dokumentasi resmi XENDIT sebelum i
 - Pencairan ke vendor selain XENDIT.
 - Rekonsiliasi otomatis `PENDING_AMBIGUOUS` terhadap status di XENDIT. Dicatat sebagai pekerjaan lanjutan.
 - Endpoint admin untuk mengubah rekening merchant. Akan dibahas terpisah.
+- Job settlement dan disbursement itu sendiri. Model data-nya sudah siap, tetapi job belum dibuat.
 
 ## 11. Pertanyaan terbuka
 
 1. **Sumber data rekening merchant:** diisi lewat endpoint admin baru, atau dikirim dari sistem lain?
-2. **Refund setelah settlement:** dikurangkan dari settlement berikutnya (seperti di bagian 6), atau cara lain?
+2. **Refund setelah settlement:** dikurangkan dari settlement berikutnya (seperti di bagian 6), atau cara lain? Rekening merchant juga belum punya tabel sendiri; usul: `merchants.bank_accounts`, ditambahkan saat pertanyaan 1 dijawab.
 3. **Zona waktu H+1:** saya asumsikan WIB (`Asia/Jakarta`). Konfirmasi?
 4. **Dokumentasi XENDIT:** tim sudah punya akses dan kredensial disbursement untuk lingkungan sandbox?
+5. **Aturan saldo:** kapan `active_balance` pindah ke `settle_balance`, dan kapan saldo dikurangi? Ini menentukan isi `summary.balance_ledger`.

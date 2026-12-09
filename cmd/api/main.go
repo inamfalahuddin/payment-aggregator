@@ -96,8 +96,8 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to sync vendors table")
 	}
 
-	// Every vendor call attempt, successful or not, is logged in that vendor's own
-	// schema (for example xendit.transaction_logs). Each schema is created here.
+	// Every vendor call attempt and every vendor callback is logged in that vendor's own
+	// schema (for example vendor_xendit.logs_transaction, vendor_xendit.logs_callback). Each schema is created here.
 	vendorLogs := postgres.NewVendorCallLogRepository(pools.Primary)
 	for _, code := range registry.Codes() {
 		if err := vendorLogs.EnsureSchema(ctx, code); err != nil {
@@ -145,7 +145,7 @@ func main() {
 		HealthHandler:      healthH,
 		PaymentHandler:     handler.NewPaymentHandler(paymentSvc),
 		ReportHandler:      handler.NewReportHandler(reportSvc),
-		WebhookHandler:     handler.NewWebhookHandler(webhookSvc),
+		WebhookHandler:     handler.NewWebhookHandler(webhookSvc, vendorLogs, log),
 		Registry:           registry,
 		Exchange:           exchangeRec,
 		AdminHandler:       handler.NewAdminHandler(registry),

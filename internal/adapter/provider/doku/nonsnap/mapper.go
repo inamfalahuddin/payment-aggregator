@@ -14,12 +14,19 @@ import (
 	"github.com/bytedance/sonic"
 )
 
+// dokuPaymentDueMinutes is how long the DOKU checkout link stays payable. DOKU rejects
+// the request with a 500 when payment_due_date is missing.
+const dokuPaymentDueMinutes = 60
+
 type dokuCreatePayload struct {
 	Order struct {
 		Amount        int64  `json:"amount"`
 		InvoiceNumber string `json:"invoice_number"`
 		Currency      string `json:"currency"`
 	} `json:"order"`
+	Payment struct {
+		PaymentDueDate int `json:"payment_due_date"`
+	} `json:"payment"`
 }
 
 type dokuCreateResponse struct {
@@ -48,6 +55,7 @@ func toDOKUCreatePayload(req domain.VendorCreateRequest) dokuCreatePayload {
 	p.Order.Amount = req.Amount
 	p.Order.InvoiceNumber = req.OrderID
 	p.Order.Currency = req.Currency
+	p.Payment.PaymentDueDate = dokuPaymentDueMinutes
 	return p
 }
 
@@ -59,14 +67,23 @@ func fromDOKUCreateResponse(body []byte) (domain.VendorCreateResponse, error) {
 	return domain.VendorCreateResponse{
 		VendorRefID: parsed.Response.Order.InvoiceNumber,
 		Status:      domain.StatusPending,
-		PaymentCode: parsed.Response.Payment.URL,
-		ExpiresAt:   time.Now().Add(24 * time.Hour).Unix(),
+		// Checkout v1 returns only a hosted link, never the raw QR or VA. The raw
+		// instrument comes from the SNAP APIs (DOKU_QRIS, VA), so the link goes to PaymentURL.
+		PaymentMethod: "CHECKOUT_LINK",
+		PaymentURL:    parsed.Response.Payment.URL,
+		ExpiresAt:     time.Now().Add(24 * time.Hour).Unix(),
 	}, nil
 }
 
-func computeDOKUSignature(clientID, requestID, requestTS, target string, body []byte, secret string) string {
+// dokuDigest is the base64 SHA-256 of the request body. It is signed as the Digest
+// component and must also be sent as the Digest header, or DOKU cannot verify the signature.
+func dokuDigest(body []byte) string {
 	digestSum := sha256.Sum256(body)
-	digestB64 := base64.StdEncoding.EncodeToString(digestSum[:])
+	return base64.StdEncoding.EncodeToString(digestSum[:])
+}
+
+func computeDOKUSignature(clientID, requestID, requestTS, target string, body []byte, secret string) string {
+	digestB64 := dokuDigest(body)
 
 	var sb strings.Builder
 	sb.WriteString("Client-Id:")

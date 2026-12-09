@@ -35,6 +35,10 @@ func (stubQueryStore) ChannelSummaries(context.Context, time.Time, time.Time) ([
 func (stubQueryStore) ListTransactions(context.Context, domain.TxFilter) ([]domain.TxListItem, error) {
 	return nil, nil
 }
+func (stubQueryStore) ListOutbounds(context.Context, domain.OutboundFilter) ([]domain.OutboundListItem, error) {
+	return []domain.OutboundListItem{}, nil
+}
+
 func (stubQueryStore) ListExchanges(context.Context, domain.ExchangeFilter) ([]domain.ExchangeListItem, error) {
 	return nil, nil
 }

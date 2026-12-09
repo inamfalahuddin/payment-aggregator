@@ -273,8 +273,9 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		// is the one reference every later call can use, and DOKU accepts it.
 		VendorRefID: req.TransactionID,
 		Status:      domain.StatusPending,
-		PaymentCode: parsed.QRContent,
-		ExpiresAt:   c.now().Add(24 * time.Hour).Unix(),
+		PaymentCode:   parsed.QRContent,
+		PaymentMethod: "QRIS",
+		ExpiresAt:     c.now().Add(24 * time.Hour).Unix(),
 	}, nil
 }
 

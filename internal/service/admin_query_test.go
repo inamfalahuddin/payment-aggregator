@@ -58,8 +58,10 @@ func TestTxCursorRoundTrip(t *testing.T) {
 type fakeStore struct {
 	summaries []domain.ChannelSummary
 	txs       []domain.TxListItem
+	outs      []domain.OutboundListItem
 	logs      []domain.ExchangeListItem
 	lastTx    domain.TxFilter
+	lastOut   domain.OutboundFilter
 	lastLog   domain.ExchangeFilter
 }
 
@@ -69,6 +71,10 @@ func (f *fakeStore) ChannelSummaries(context.Context, time.Time, time.Time) ([]d
 func (f *fakeStore) ListTransactions(_ context.Context, q domain.TxFilter) ([]domain.TxListItem, error) {
 	f.lastTx = q
 	return f.txs, nil
+}
+func (f *fakeStore) ListOutbounds(_ context.Context, q domain.OutboundFilter) ([]domain.OutboundListItem, error) {
+	f.lastOut = q
+	return f.outs, nil
 }
 func (f *fakeStore) ListExchanges(_ context.Context, q domain.ExchangeFilter) ([]domain.ExchangeListItem, error) {
 	f.lastLog = q

@@ -13,8 +13,11 @@ import (
 type AdminQueryService interface {
 	Summary(ctx context.Context, window string) (service.SummaryResult, error)
 	Transactions(ctx context.Context, q service.TxQuery) ([]domain.TxListItem, string, error)
+	Outbounds(ctx context.Context, q service.OutboundQuery) ([]domain.OutboundListItem, string, error)
 	Exchanges(ctx context.Context, q service.ExchangeQuery) ([]domain.ExchangeListItem, int64, error)
 	Exchange(ctx context.Context, rawID string) (domain.ExchangeDetail, error)
+	TransactionVendorCalls(ctx context.Context, rawID string) ([]domain.VendorCallItem, error)
+	MerchantBalances(ctx context.Context) (domain.MerchantBalanceReport, error)
 }
 
 type AdminQueryHandler struct {
@@ -34,15 +37,39 @@ func (h *AdminQueryHandler) Summary(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(res)
 }
 
-// Transactions handles GET /v1/admin/transactions. Query: window, channel, status, limit, cursor.
+// Transactions handles GET /v1/admin/transactions (incoming, transaction.inbound).
+// Query: window, channel, vendor, status, q (search), paid_from, paid_to (YYYY-MM-DD, WIB), limit, cursor.
 // The response includes next_cursor when more rows exist.
 func (h *AdminQueryHandler) Transactions(c *fiber.Ctx) error {
 	items, next, err := h.svc.Transactions(c.Context(), service.TxQuery{
-		Window:  c.Query("window"),
-		Channel: c.Query("channel"),
-		Status:  c.Query("status"),
-		Limit:   c.Query("limit"),
-		Cursor:  c.Query("cursor"),
+		Window:   c.Query("window"),
+		Channel:  c.Query("channel"),
+		Vendor:   c.Query("vendor"),
+		Status:   c.Query("status"),
+		Search:   c.Query("q"),
+		PaidFrom: c.Query("paid_from"),
+		PaidTo:   c.Query("paid_to"),
+		Limit:    c.Query("limit"),
+		Cursor:   c.Query("cursor"),
+	})
+	if err != nil {
+		return handleDomainError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"data": items, "next_cursor": next})
+}
+
+// Outbounds handles GET /v1/admin/outbound (outgoing, transaction.outbound).
+// Query: window, vendor, status, created_from, created_to (YYYY-MM-DD, WIB), limit, cursor.
+// The response includes next_cursor when more rows exist.
+func (h *AdminQueryHandler) Outbounds(c *fiber.Ctx) error {
+	items, next, err := h.svc.Outbounds(c.Context(), service.OutboundQuery{
+		Window:      c.Query("window"),
+		Vendor:      c.Query("vendor"),
+		Status:      c.Query("status"),
+		CreatedFrom: c.Query("created_from"),
+		CreatedTo:   c.Query("created_to"),
+		Limit:       c.Query("limit"),
+		Cursor:      c.Query("cursor"),
 	})
 	if err != nil {
 		return handleDomainError(c, err)
@@ -63,6 +90,31 @@ func (h *AdminQueryHandler) Logs(c *fiber.Ctx) error {
 		return handleDomainError(c, err)
 	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"data": items, "next_before": next})
+}
+
+// Merchants handles GET /v1/admin/merchants: merchants with floating and payable balances.
+func (h *AdminQueryHandler) Merchants(c *fiber.Ctx) error {
+	report, err := h.svc.MerchantBalances(c.Context())
+	if err != nil {
+		return handleDomainError(c, err)
+	}
+	if report.Items == nil {
+		report.Items = []domain.MerchantBalance{}
+	}
+	return c.Status(fiber.StatusOK).JSON(report)
+}
+
+// VendorCalls handles GET /v1/admin/transactions/:id/vendor-calls. It returns the
+// vendor call attempts of one transaction, newest first, under "data".
+func (h *AdminQueryHandler) VendorCalls(c *fiber.Ctx) error {
+	items, err := h.svc.TransactionVendorCalls(c.Context(), c.Params("id"))
+	if err != nil {
+		return handleDomainError(c, err)
+	}
+	if items == nil {
+		items = []domain.VendorCallItem{}
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"data": items})
 }
 
 // LogDetail handles GET /v1/admin/logs/:id, returning headers and bodies.

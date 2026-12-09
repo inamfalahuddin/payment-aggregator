@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitoring · Payment Aggregator</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <main>
+    <section class="toolbar">
+      <label>Rentang <select id="f-window">
+        <option value="1h">1 jam</option><option value="24h" selected>24 jam</option>
+        <option value="7d">7 hari</option><option value="30d">30 hari</option></select></label>
+      <button type="button" id="reload">Muat ulang</button>
+    </section>
+
+    <section class="kpis" id="kpis" aria-label="Ikhtisar"></section>
+
+    <section class="card" id="ikhtisar">
+      <header>
+        <h2>Ringkasan per channel</h2>
+      </header>
+      <p class="msg error" id="msg-channel"></p>
+      <div id="channel-table"></div>
+    </section>
+
+    <section class="card" id="broker">
+      <header>
+        <h2>Broker NATS</h2>
+        <span class="muted small">diperbarui tiap 10 detik</span>
+      </header>
+      <p class="msg error" id="msg-broker"></p>
+      <div id="broker-table"></div>
+    </section>
+  </main>
+
+  <script type="module" src="js/monitoring.js"></script>
+</body>
+</html>

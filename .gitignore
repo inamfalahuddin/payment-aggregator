@@ -1,2 +1,6 @@
 # Secrets and local environment (never commit)
 .env
+
+# DOKU QRIS keys: never commit
+secrets/
+*.pem

@@ -22,6 +22,9 @@ func (memQueryStore) ChannelSummaries(context.Context, time.Time, time.Time) ([]
 func (memQueryStore) ListTransactions(_ context.Context, f domain.TxFilter) ([]domain.TxListItem, error) {
 	return []domain.TxListItem{{ID: "t1", Channel: f.Channel, Status: "SUCCESS", Amount: 100000}}, nil
 }
+func (memQueryStore) ListOutbounds(_ context.Context, f domain.OutboundFilter) ([]domain.OutboundListItem, error) {
+	return []domain.OutboundListItem{{ID: "o1", Type: "SETTLEMENT", VendorCode: f.Vendor, Status: "PENDING"}}, nil
+}
 func (memQueryStore) ListExchanges(context.Context, domain.ExchangeFilter) ([]domain.ExchangeListItem, error) {
 	return []domain.ExchangeListItem{{ID: 5, Method: "POST", Path: "/v1/payments", StatusCode: 201}}, nil
 }

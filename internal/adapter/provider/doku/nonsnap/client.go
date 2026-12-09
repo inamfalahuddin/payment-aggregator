@@ -59,6 +59,7 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 	httpReq.Header.Set("Client-Id", c.clientID)
 	httpReq.Header.Set("Request-Id", req.TransactionID)
 	httpReq.Header.Set("Request-Timestamp", reqTS)
+	httpReq.Header.Set("Digest", dokuDigest(payload))
 	httpReq.Header.Set("Signature", sig)
 
 	resp, err := c.httpClient.Do(httpReq)

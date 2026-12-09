@@ -16,15 +16,15 @@ import (
 // schema name, so anything else is refused before it reaches SQL.
 var vendorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,15}$`)
 
-// VendorCallLogRepository keeps one schema per vendor, as the backbone project
-// does: XENDIT calls go to xendit.transaction_logs, DOKU calls to
-// doku.transaction_logs, and so on. Vendors added later get their schema at
-// startup, with no migration needed.
+// VendorCallLogRepository keeps one schema per vendor (xendit, doku, midtrans,
+// manjo). Each schema holds logs_transaction, logs_callback and logs_beneficiary.
+// Vendors added later get their schema at startup, with no migration needed.
 type VendorCallLogRepository struct {
 	pool *pgxpool.Pool
 }
 
 var _ domain.VendorCallLogger = (*VendorCallLogRepository)(nil)
+var _ domain.VendorCallbackLogger = (*VendorCallLogRepository)(nil)
 
 func NewVendorCallLogRepository(pool *pgxpool.Pool) *VendorCallLogRepository {
 	return &VendorCallLogRepository{pool: pool}
@@ -35,47 +35,111 @@ func vendorSchema(code string) (string, error) {
 	if !vendorCodePattern.MatchString(code) {
 		return "", fmt.Errorf("%w: invalid vendor code %q", domain.ErrValidation, code)
 	}
-	return strings.ToLower(code), nil
+	return "vendor_" + strings.ToLower(code), nil
 }
 
-// EnsureSchema creates the vendor's schema and log table if they are missing,
-// and adds the raw exchange columns to tables created before they existed.
-// It is safe to run on every startup.
+// EnsureSchema creates the vendor's schema and its three log tables if they are
+// missing. A transaction_logs table from an earlier release is renamed in place.
+// It is safe to run on every startup; the DDL matches migration 000008.
 func (r *VendorCallLogRepository) EnsureSchema(ctx context.Context, vendorCode string) error {
 	schema, err := vendorSchema(vendorCode)
+	bare := strings.ToLower(vendorCode)
 	if err != nil {
 		return err
 	}
 	statements := []string{
-		fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, schema),
-		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.transaction_logs (
-			id              BIGSERIAL PRIMARY KEY,
-			transaction_id  UUID NOT NULL,
-			order_id        VARCHAR(64) NOT NULL,
-			operation       VARCHAR(32) NOT NULL,
-			attempt         SMALLINT NOT NULL CHECK (attempt >= 1),
-			status          VARCHAR(16) NOT NULL CHECK (status IN ('SUCCESS', 'FAILED')),
-			vendor_ref_id   VARCHAR(128) NOT NULL DEFAULT '',
-			channel         VARCHAR(32) NOT NULL,
-			amount          BIGINT NOT NULL,
-			currency        CHAR(3) NOT NULL,
-			http_status     INTEGER NOT NULL DEFAULT 0,
-			error_message   TEXT NOT NULL DEFAULT '',
-			retryable       BOOLEAN NOT NULL DEFAULT FALSE,
-			latency_ms      DOUBLE PRECISION NOT NULL,
-			created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+		// Schemas from earlier releases were named after the vendor alone (xendit).
+		fmt.Sprintf(`DO $do$ BEGIN
+			IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '%[2]s')
+			   AND NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '%[1]s') THEN
+				ALTER SCHEMA %[2]s RENAME TO %[1]s;
+			END IF;
+		END $do$`, schema, bare),
+		fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %[1]s`, schema),
+		fmt.Sprintf(`DO $do$ BEGIN
+			IF to_regclass('%[1]s.transaction_logs') IS NOT NULL AND to_regclass('%[1]s.logs_transaction') IS NULL THEN
+				ALTER TABLE %[1]s.transaction_logs RENAME TO logs_transaction;
+			END IF;
+		END $do$`, schema),
+		fmt.Sprintf(`ALTER INDEX IF EXISTS %[1]s.idx_%[2]s_tl_transaction RENAME TO idx_%[2]s_lt_transaction`, schema, bare),
+		fmt.Sprintf(`ALTER INDEX IF EXISTS %[1]s.idx_%[2]s_tl_order RENAME TO idx_%[2]s_lt_order`, schema, bare),
+		fmt.Sprintf(`ALTER INDEX IF EXISTS %[1]s.idx_%[2]s_tl_status_created RENAME TO idx_%[2]s_lt_status_created`, schema, bare),
+
+		// Every vendor call attempt, with the raw exchange and a curl that repeats it.
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %[1]s.logs_transaction (
+			id               BIGSERIAL PRIMARY KEY,
+			transaction_id   UUID NOT NULL,
+			order_id         VARCHAR(64) NOT NULL,
+			operation        VARCHAR(32) NOT NULL,
+			attempt          SMALLINT NOT NULL CHECK (attempt >= 1),
+			status           VARCHAR(16) NOT NULL CHECK (status IN ('SUCCESS', 'FAILED')),
+			vendor_ref_id    VARCHAR(128) NOT NULL DEFAULT '',
+			channel          VARCHAR(32) NOT NULL,
+			amount           BIGINT NOT NULL,
+			currency         CHAR(3) NOT NULL,
+			http_status      INTEGER NOT NULL DEFAULT 0,
+			error_message    TEXT NOT NULL DEFAULT '',
+			retryable        BOOLEAN NOT NULL DEFAULT FALSE,
+			latency_ms       DOUBLE PRECISION NOT NULL,
+			created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+			request_method   VARCHAR(10) NOT NULL DEFAULT '',
+			request_url      TEXT NOT NULL DEFAULT '',
+			request_headers  JSONB NOT NULL DEFAULT '[]',
+			request_body     BYTEA NOT NULL DEFAULT ''::bytea,
+			response_headers JSONB NOT NULL DEFAULT '[]',
+			response_body    BYTEA NOT NULL DEFAULT ''::bytea,
+			curl_command     TEXT NOT NULL DEFAULT ''
 		)`, schema),
-		// Raw exchange: what was sent, what came back, and a curl that repeats the request.
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS request_method VARCHAR(10) NOT NULL DEFAULT ''`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS request_url TEXT NOT NULL DEFAULT ''`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS request_headers JSONB NOT NULL DEFAULT '[]'`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS request_body BYTEA NOT NULL DEFAULT ''::bytea`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS response_headers JSONB NOT NULL DEFAULT '[]'`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS response_body BYTEA NOT NULL DEFAULT ''::bytea`, schema),
-		fmt.Sprintf(`ALTER TABLE %s.transaction_logs ADD COLUMN IF NOT EXISTS curl_command TEXT NOT NULL DEFAULT ''`, schema),
-		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_tl_transaction ON %s.transaction_logs (transaction_id)`, schema, schema),
-		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_tl_order ON %s.transaction_logs (order_id)`, schema, schema),
-		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%s_tl_status_created ON %s.transaction_logs (status, created_at)`, schema, schema),
+		// Tables created before the raw exchange columns existed get them here.
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS request_method VARCHAR(10) NOT NULL DEFAULT ''`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS request_url TEXT NOT NULL DEFAULT ''`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS request_headers JSONB NOT NULL DEFAULT '[]'`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS request_body BYTEA NOT NULL DEFAULT ''::bytea`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS response_headers JSONB NOT NULL DEFAULT '[]'`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS response_body BYTEA NOT NULL DEFAULT ''::bytea`, schema),
+		fmt.Sprintf(`ALTER TABLE %[1]s.logs_transaction ADD COLUMN IF NOT EXISTS curl_command TEXT NOT NULL DEFAULT ''`, schema),
+
+		// Every callback the vendor sent us, accepted or rejected.
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %[1]s.logs_callback (
+			id               BIGSERIAL PRIMARY KEY,
+			vendor_ref_id    VARCHAR(128) NOT NULL DEFAULT '',
+			event_status     VARCHAR(24) NOT NULL DEFAULT '',
+			accepted         BOOLEAN NOT NULL,
+			http_status      INTEGER NOT NULL,
+			error_code       VARCHAR(64) NOT NULL DEFAULT '',
+			error_message    TEXT NOT NULL DEFAULT '',
+			request_method   VARCHAR(10) NOT NULL DEFAULT '',
+			request_url      TEXT NOT NULL DEFAULT '',
+			request_headers  JSONB NOT NULL DEFAULT '[]',
+			request_body     BYTEA NOT NULL DEFAULT ''::bytea,
+			response_headers JSONB NOT NULL DEFAULT '[]',
+			response_body    BYTEA NOT NULL DEFAULT ''::bytea,
+			curl_command     TEXT NOT NULL DEFAULT '',
+			created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`, schema),
+
+		// Account names already checked with the vendor.
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %[1]s.logs_beneficiary (
+			id           BIGSERIAL PRIMARY KEY,
+			method       VARCHAR(16) NOT NULL CHECK (method IN ('BANK_TRANSFER', 'EWALLET')),
+			bank_code    VARCHAR(32) NOT NULL,
+			account_no   VARCHAR(64) NOT NULL DEFAULT '',
+			phone_no     VARCHAR(20) NOT NULL DEFAULT '',
+			account_name VARCHAR(128) NOT NULL,
+			checked_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			CONSTRAINT uq_%[1]s_beneficiary UNIQUE (method, bank_code, account_no, phone_no),
+			CONSTRAINT chk_%[1]s_beneficiary_identity CHECK (
+				(method = 'BANK_TRANSFER' AND account_no <> '' AND phone_no = '')
+				OR (method = 'EWALLET' AND phone_no <> '' AND account_no = '')
+			)
+		)`, schema),
+
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%[2]s_lt_transaction ON %[1]s.logs_transaction (transaction_id)`, schema, bare),
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%[2]s_lt_order ON %[1]s.logs_transaction (order_id)`, schema, bare),
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%[2]s_lt_status_created ON %[1]s.logs_transaction (status, created_at)`, schema, bare),
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%[2]s_lc_vendor_ref ON %[1]s.logs_callback (vendor_ref_id)`, schema, bare),
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS idx_%[2]s_lc_created ON %[1]s.logs_callback (created_at)`, schema, bare),
 	}
 
 	tx, err := r.pool.Begin(ctx)
@@ -91,7 +155,7 @@ func (r *VendorCallLogRepository) EnsureSchema(ctx context.Context, vendorCode s
 	return tx.Commit(ctx)
 }
 
-// LogVendorCall stores one vendor call attempt in the vendor's own table.
+// LogVendorCall stores one vendor call attempt in the vendor's logs_transaction table.
 func (r *VendorCallLogRepository) LogVendorCall(ctx context.Context, vendorCode string, l domain.VendorCallLog) error {
 	schema, err := vendorSchema(vendorCode)
 	if err != nil {
@@ -107,7 +171,7 @@ func (r *VendorCallLogRepository) LogVendorCall(ctx context.Context, vendorCode 
 	}
 
 	query := fmt.Sprintf(`
-		INSERT INTO %s.transaction_logs (
+		INSERT INTO %s.logs_transaction (
 			transaction_id, order_id, operation, attempt, status, vendor_ref_id,
 			channel, amount, currency, http_status, error_message, retryable,
 			latency_ms, created_at,

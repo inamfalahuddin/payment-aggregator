@@ -68,3 +68,16 @@ export function setCircuit(vendor, action) {
 export function getJSON(path) {
   return call('GET', path);
 }
+
+// GET /v1/admin{path}?{params}. Parameter kosong atau null dilewati.
+export function adminGet(path, params = {}) {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v !== '' && v !== null && v !== undefined),
+  ).toString();
+  return getJSON(`/v1/admin${path}${qs ? `?${qs}` : ''}`);
+}
+
+// POST /v1/admin{path} untuk aksi operator (cancel, refund). Body boleh kosong.
+export function adminPost(path, body) {
+  return call('POST', `/v1/admin${path}`, body);
+}

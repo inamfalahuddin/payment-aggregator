@@ -39,7 +39,7 @@ ttl = "24h"
 # Login for the monitoring dashboard at /dashboard. Both are required; the
 # server refuses to start without them. session_ttl is how long a login lasts.
 username = "admin"
-password = "ganti-password-ini"
+password = "password"
 session_ttl = "8h"
 
 [vendors]
@@ -56,7 +56,7 @@ max_concurrent = 1500
 worker_max_concurrent = 500
 
 [vendors.doku]
-base_url = "${DOKU_BASE_URL:-https://api.doku.com}"
+base_url = "${DOKU_BASE_URL:-https://api-sandbox.doku.com}"
 client_id = "${DOKU_CLIENT_ID}"
 secret_key = "${DOKU_SECRET_KEY}"
 max_concurrent = 1000

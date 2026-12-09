@@ -21,23 +21,26 @@ func NewWebhookService(repo *postgres.PaymentRepository, registry *vendor.Regist
 	return &WebhookService{repo: repo, registry: registry}
 }
 
-func (s *WebhookService) HandleVendorWebhook(ctx context.Context, vendorParam string, headers map[string]string, rawBody []byte) error {
+// HandleVendorWebhook verifies and applies one vendor callback. It returns the parsed
+// event so the caller can log it, and the zero event when the callback was rejected
+// before it could be parsed.
+func (s *WebhookService) HandleVendorWebhook(ctx context.Context, vendorParam string, headers map[string]string, rawBody []byte) (domain.VendorWebhookEvent, error) {
 	vendorCode := strings.ToUpper(vendorParam)
 	entry, err := s.registry.Get(vendorCode)
 	if err != nil {
-		return err
+		return domain.VendorWebhookEvent{}, err
 	}
 	if err := entry.Vendor.VerifyWebhook(headers, rawBody); err != nil {
-		return err
+		return domain.VendorWebhookEvent{}, err
 	}
 	event, err := entry.Vendor.ParseWebhook(rawBody)
 	if err != nil {
-		return err
+		return domain.VendorWebhookEvent{}, err
 	}
 
 	outboxID, err := uuid.NewV7()
 	if err != nil {
-		return err
+		return event, err
 	}
 	payload, _ := sonic.Marshal(event)
 	outbox := &domain.OutboxEvent{
@@ -48,5 +51,5 @@ func (s *WebhookService) HandleVendorWebhook(ctx context.Context, vendorParam st
 		Payload:       payload,
 	}
 
-	return s.repo.UpdateStatusByVendorRefWithOutbox(ctx, vendorCode, event.VendorRefID, event.Status, outbox)
+	return event, s.repo.UpdateStatusByVendorRefWithOutbox(ctx, vendorCode, event.VendorRefID, event.Status, outbox)
 }

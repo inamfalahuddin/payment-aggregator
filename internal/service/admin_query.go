@@ -8,14 +8,19 @@ import (
 	"time"
 
 	"payment-aggregator/internal/domain"
+
+	"github.com/google/uuid"
 )
 
 // AdminQueryStore is the read side used by the admin dashboard (*postgres.AdminQueryRepository).
 type AdminQueryStore interface {
 	ChannelSummaries(ctx context.Context, from, to time.Time) ([]domain.ChannelSummary, error)
 	ListTransactions(ctx context.Context, f domain.TxFilter) ([]domain.TxListItem, error)
+	ListOutbounds(ctx context.Context, f domain.OutboundFilter) ([]domain.OutboundListItem, error)
 	ListExchanges(ctx context.Context, f domain.ExchangeFilter) ([]domain.ExchangeListItem, error)
 	GetExchange(ctx context.Context, id int64) (domain.ExchangeDetail, error)
+	ListVendorCalls(ctx context.Context, txID uuid.UUID) ([]domain.VendorCallItem, error)
+	ListMerchantBalances(ctx context.Context) (domain.MerchantBalanceReport, error)
 }
 
 const (
@@ -33,6 +38,50 @@ var windows = map[string]time.Duration{
 var knownStatuses = map[string]bool{
 	"PENDING": true, "PENDING_AMBIGUOUS": true, "SUCCESS": true, "FAILED": true,
 	"EXPIRED": true, "CANCELLED": true, "REFUNDED": true, "PARTIALLY_REFUNDED": true,
+}
+
+// Status of transaction.outbound (see migrations 000007 and 000009).
+var knownOutboundStatuses = map[string]bool{
+	"PENDING": true, "PROCESSING": true, "SUCCESS": true, "FAILED": true, "PENDING_AMBIGUOUS": true,
+}
+
+const maxSearchLen = 100
+
+// wib is Asia/Jakarta. A fixed zone is used so no tzdata is needed.
+var wib = time.FixedZone("WIB", 7*60*60)
+
+// ParseDay turns "YYYY-MM-DD" (WIB) into the start of that day. An empty string means no bound.
+func ParseDay(raw string) (*time.Time, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	d, err := time.ParseInLocation("2006-01-02", raw, wib)
+	if err != nil {
+		return nil, fmt.Errorf("%w: date must be YYYY-MM-DD", domain.ErrValidation)
+	}
+	return &d, nil
+}
+
+// dayRange returns [from, to) in UTC for two WIB dates (YYYY-MM-DD, both inclusive).
+// An empty bound is returned as nil. Both are nil when neither is given.
+func dayRange(fromRaw, toRaw string) (*time.Time, *time.Time, error) {
+	from, err := ParseDay(fromRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	toDay, err := ParseDay(toRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	var to *time.Time
+	if toDay != nil {
+		end := toDay.AddDate(0, 0, 1) // inclusive: up to the end of paid_to
+		to = &end
+	}
+	if from != nil && to != nil && !from.Before(*to) {
+		return nil, nil, fmt.Errorf("%w: start date must not be after end date", domain.ErrValidation)
+	}
+	return from, to, nil
 }
 
 // ParseWindow turns "1h", "24h", "7d" or "30d" into [now-d, now). Empty means 24h.
@@ -153,16 +202,22 @@ func (s *AdminQueries) Summary(ctx context.Context, window string) (SummaryResul
 	return res, nil
 }
 
-// TxQuery is the parsed request for the transaction list.
+// TxQuery is the parsed request for the incoming transaction list.
+// PaidFrom and PaidTo are WIB dates (YYYY-MM-DD, inclusive). When either is set, the list is
+// filtered by paid_at instead of the Window. Search matches order_id, id or vendor_ref_id.
 type TxQuery struct {
-	Window  string
-	Channel string
-	Status  string
-	Limit   string
-	Cursor  string
+	Window   string
+	Channel  string
+	Vendor   string
+	Status   string
+	Search   string
+	PaidFrom string
+	PaidTo   string
+	Limit    string
+	Cursor   string
 }
 
-// Transactions returns one page of transactions and the cursor for the next page ("" when done).
+// Transactions returns one page of incoming transactions and the cursor for the next page ("" when done).
 func (s *AdminQueries) Transactions(ctx context.Context, q TxQuery) ([]domain.TxListItem, string, error) {
 	from, to, err := ParseWindow(q.Window, s.now())
 	if err != nil {
@@ -180,16 +235,92 @@ func (s *AdminQueries) Transactions(ctx context.Context, q TxQuery) ([]domain.Tx
 	if status != "" && !knownStatuses[status] {
 		return nil, "", fmt.Errorf("%w: unknown status %s", domain.ErrValidation, status)
 	}
+	paidFrom, paidTo, err := dayRange(q.PaidFrom, q.PaidTo)
+	if err != nil {
+		return nil, "", err
+	}
+	search := strings.TrimSpace(q.Search)
+	if len(search) > maxSearchLen {
+		return nil, "", fmt.Errorf("%w: search is longer than %d characters", domain.ErrValidation, maxSearchLen)
+	}
 	f := domain.TxFilter{
 		From:       from,
 		To:         to,
+		PaidFrom:   paidFrom,
+		PaidTo:     paidTo,
 		Channel:    strings.ToUpper(strings.TrimSpace(q.Channel)),
+		Vendor:     strings.ToUpper(strings.TrimSpace(q.Vendor)),
 		Status:     status,
+		Search:     search,
 		Limit:      limit,
 		BeforeTime: beforeTime,
 		BeforeID:   beforeID,
 	}
 	items, err := s.store.ListTransactions(ctx, f)
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(items) == limit {
+		last := items[len(items)-1]
+		next = FormatTxCursor(last.CreatedAt, last.ID)
+	}
+	return items, next, nil
+}
+
+// OutboundQuery is the parsed request for the outgoing list (settlements and disbursements).
+// CreatedFrom and CreatedTo are WIB dates (YYYY-MM-DD, inclusive) on created_at. When either is
+// set, they replace the Window: a missing start means "from the beginning", a missing end means "now".
+type OutboundQuery struct {
+	Window      string
+	Vendor      string
+	Status      string
+	CreatedFrom string
+	CreatedTo   string
+	Limit       string
+	Cursor      string
+}
+
+// Outbounds returns one page of outgoing rows and the cursor for the next page ("" when done).
+func (s *AdminQueries) Outbounds(ctx context.Context, q OutboundQuery) ([]domain.OutboundListItem, string, error) {
+	from, to, err := ParseWindow(q.Window, s.now())
+	if err != nil {
+		return nil, "", err
+	}
+	createdFrom, createdTo, err := dayRange(q.CreatedFrom, q.CreatedTo)
+	if err != nil {
+		return nil, "", err
+	}
+	if createdFrom != nil || createdTo != nil {
+		from, to = time.Time{}, s.now()
+		if createdFrom != nil {
+			from = *createdFrom
+		}
+		if createdTo != nil {
+			to = *createdTo
+		}
+	}
+	limit, err := ParseLimit(q.Limit)
+	if err != nil {
+		return nil, "", err
+	}
+	beforeTime, beforeID, err := ParseTxCursor(q.Cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	status := strings.ToUpper(strings.TrimSpace(q.Status))
+	if status != "" && !knownOutboundStatuses[status] {
+		return nil, "", fmt.Errorf("%w: unknown status %s", domain.ErrValidation, status)
+	}
+	items, err := s.store.ListOutbounds(ctx, domain.OutboundFilter{
+		From:       from,
+		To:         to,
+		Vendor:     strings.ToUpper(strings.TrimSpace(q.Vendor)),
+		Status:     status,
+		Limit:      limit,
+		BeforeTime: beforeTime,
+		BeforeID:   beforeID,
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -253,4 +384,18 @@ func (s *AdminQueries) Exchange(ctx context.Context, rawID string) (domain.Excha
 		return domain.ExchangeDetail{}, fmt.Errorf("%w: invalid log id", domain.ErrValidation)
 	}
 	return s.store.GetExchange(ctx, id)
+}
+
+// MerchantBalances returns merchants with floating and payable balances, plus totals.
+func (s *AdminQueries) MerchantBalances(ctx context.Context) (domain.MerchantBalanceReport, error) {
+	return s.store.ListMerchantBalances(ctx)
+}
+
+// TransactionVendorCalls returns every logged vendor call attempt of a transaction.
+func (s *AdminQueries) TransactionVendorCalls(ctx context.Context, rawID string) ([]domain.VendorCallItem, error) {
+	id, err := uuid.Parse(rawID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid transaction id", domain.ErrValidation)
+	}
+	return s.store.ListVendorCalls(ctx, id)
 }

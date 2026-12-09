@@ -41,16 +41,21 @@ func fromXenditCreateResponse(body []byte) (domain.VendorCreateResponse, error) 
 	if err := sonic.Unmarshal(body, &parsed); err != nil {
 		return domain.VendorCreateResponse{}, err
 	}
-	code := parsed.VANumber
-	if code == "" {
-		code = parsed.InvoiceURL
-	}
-	return domain.VendorCreateResponse{
+	res := domain.VendorCreateResponse{
 		VendorRefID: parsed.ID,
 		Status:      mapXenditStatus(parsed.Status),
-		PaymentCode: code,
 		ExpiresAt:   time.Now().Add(24 * time.Hour).Unix(),
-	}, nil
+	}
+	// A virtual account number is the raw instrument. Without one, the invoice is a
+	// hosted link, which goes to PaymentURL and is not a payment code.
+	if parsed.VANumber != "" {
+		res.PaymentCode = parsed.VANumber
+		res.PaymentMethod = "VIRTUAL_ACCOUNT"
+	} else {
+		res.PaymentURL = parsed.InvoiceURL
+		res.PaymentMethod = "CHECKOUT_LINK"
+	}
+	return res, nil
 }
 
 func mapXenditStatus(raw string) domain.TransactionStatus {

@@ -1,5 +1,6 @@
 import { esc } from '../format.js';
 import { listChannels, saveChannel, deleteChannel, vendorHealth } from '../api.js';
+import { openDialog } from '../dialog.js';
 
 // The editor keeps its own state and is only re-rendered on user actions, so
 // the 5-second metrics poll never wipes what the operator is typing.
@@ -193,7 +194,13 @@ async function save() {
 }
 
 async function remove() {
-  if (!confirm(`Hapus channel ${draft.code}? Transaksi lama tetap tersimpan.`)) return;
+  const ok = await openDialog({
+    title: `Hapus channel ${draft.code}?`,
+    message: 'Transaksi lama tetap tersimpan.',
+    confirmLabel: 'Hapus',
+    danger: true,
+  });
+  if (ok === null) return;
   try {
     await deleteChannel(draft.code);
     msg(`Channel ${draft.code} dihapus.`, 'ok');

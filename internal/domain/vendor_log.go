@@ -45,6 +45,26 @@ type VendorCallLog struct {
 	CurlCommand     string
 }
 
+// VendorCallItem is one logged vendor call attempt of a transaction, as shown in
+// the admin dashboard. Bodies are the stored text (secrets already redacted).
+type VendorCallItem struct {
+	Vendor        string    `json:"vendor"`
+	Operation     string    `json:"operation"`
+	Attempt       int       `json:"attempt"`
+	Status        string    `json:"status"`
+	HTTPStatus    int       `json:"http_status"`
+	ErrorMessage  string    `json:"error_message"`
+	Retryable     bool      `json:"retryable"`
+	LatencyMs     float64   `json:"latency_ms"`
+	VendorRefID   string    `json:"vendor_ref_id"`
+	CreatedAt     time.Time `json:"created_at"`
+	RequestMethod string    `json:"request_method"`
+	RequestURL    string    `json:"request_url"`
+	RequestBody   string    `json:"request_body"`
+	ResponseBody  string    `json:"response_body"`
+	CurlCommand   string    `json:"curl_command"`
+}
+
 // VendorHTTPExchange is the raw HTTP request and response of one vendor call,
 // filled in by the HTTP transport the vendor client uses. The registry puts a
 // fresh one into the context of each attempt.
@@ -86,4 +106,30 @@ func IsSecretHeader(name string) bool {
 // concurrent use.
 type VendorCallLogger interface {
 	LogVendorCall(ctx context.Context, vendorCode string, l VendorCallLog) error
+}
+
+// VendorCallbackLog is one callback a vendor sent to us, accepted or rejected. It
+// keeps the raw request so the callback can be inspected or replayed.
+type VendorCallbackLog struct {
+	VendorRefID  string // empty when the body could not be parsed
+	EventStatus  string // status the callback carried; empty when unknown
+	Accepted     bool   // true when the callback was verified and applied
+	HTTPStatus   int    // status returned to the vendor
+	ErrorCode    string // e.g. UNAUTHORIZED, VALIDATION_ERROR; empty when accepted
+	ErrorMessage string
+
+	RequestMethod   string
+	RequestURL      string
+	RequestHeaders  []HeaderPair // secret headers redacted as [REDACTED]
+	RequestBody     []byte
+	ResponseHeaders []HeaderPair
+	ResponseBody    []byte
+	CurlCommand     string
+	CreatedAt       time.Time
+}
+
+// VendorCallbackLogger stores vendor callbacks. Implementations must be safe for
+// concurrent use.
+type VendorCallbackLogger interface {
+	LogVendorCallback(ctx context.Context, vendorCode string, l VendorCallbackLog) error
 }

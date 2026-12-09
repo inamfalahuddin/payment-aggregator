@@ -24,7 +24,7 @@ func NewPaymentRepository(primary, replica *pgxpool.Pool) *PaymentRepository {
 func (r *PaymentRepository) GetMerchantByAPIKey(ctx context.Context, apiKey string) (*domain.Merchant, error) {
 	const q = `
 		SELECT id, name, api_key, hmac_secret_enc, COALESCE(webhook_url, ''), webhook_secret_enc, status
-		FROM merchants
+		FROM merchants.accounts
 		WHERE api_key = $1 AND status = 'ACTIVE'
 		LIMIT 1`
 	var m domain.Merchant
@@ -48,17 +48,17 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	const insertTx = `
-		INSERT INTO transactions (
+		INSERT INTO transaction.inbound (
 			id, merchant_id, order_id, idempotency_key, vendor_code, vendor_ref_id,
 			payment_channel, amount, fee_amount, refunded_amount, currency, status,
-			payment_code, expires_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
+			payment_code, payment_method, payment_url, expires_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`
 
 	_, err = tx.Exec(ctx, insertTx,
 		txData.ID, txData.MerchantID, txData.OrderID, txData.IdempotencyKey,
 		txData.VendorCode, txData.VendorRefID, txData.Channel, txData.Amount,
 		txData.FeeAmount, txData.RefundedAmount, txData.Currency, string(txData.Status),
-		txData.PaymentCode, txData.ExpiresAt, txData.CreatedAt, txData.UpdatedAt,
+		txData.PaymentCode, txData.PaymentMethod, txData.PaymentURL, txData.ExpiresAt, txData.CreatedAt, txData.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -67,9 +67,9 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 	if outbox != nil {
 		const insertOutbox = `
 			INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status, next_retry_at, created_at)
-			VALUES ($1,$2,$3,$4,$5,'PENDING',NOW(),NOW())`
+			VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING',NOW(),NOW())`
 		if _, err := tx.Exec(ctx, insertOutbox,
-			outbox.ID, outbox.AggregateType, outbox.AggregateID, outbox.EventType, outbox.Payload,
+			outbox.ID, outbox.AggregateType, outbox.AggregateID, outbox.EventType, string(outbox.Payload),
 		); err != nil {
 			return err
 		}
@@ -78,20 +78,30 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 	return tx.Commit(ctx)
 }
 
+// txSelect lists the columns that domain.Transaction reads. Both lookups share it.
+const txSelect = `
+	SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
+	       payment_channel, amount, fee_amount, refunded_amount, currency, status,
+	       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+	       expires_at, paid_at, created_at, updated_at
+	FROM transaction.inbound`
+
 func (r *PaymentRepository) GetByIDForMerchant(ctx context.Context, id uuid.UUID, merchantID string) (*domain.Transaction, error) {
-	const q = `
-		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
-		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), expires_at, paid_at, created_at, updated_at
-		FROM transactions
-		WHERE id = $1 AND merchant_id = $2
-		LIMIT 1`
+	return r.getTransaction(ctx, txSelect+` WHERE id = $1 AND merchant_id = $2 LIMIT 1`, id, merchantID)
+}
+
+// GetByID finds a transaction of any merchant. Only operator (admin) code may use it.
+func (r *PaymentRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Transaction, error) {
+	return r.getTransaction(ctx, txSelect+` WHERE id = $1 LIMIT 1`, id)
+}
+
+func (r *PaymentRepository) getTransaction(ctx context.Context, q string, args ...any) (*domain.Transaction, error) {
 	var t domain.Transaction
 	var status string
-	err := r.replica.QueryRow(ctx, q, id, merchantID).Scan(
+	err := r.replica.QueryRow(ctx, q, args...).Scan(
 		&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 		&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &status,
-		&t.PaymentCode, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+		&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -113,8 +123,9 @@ func (r *PaymentRepository) ListByMerchantKeyset(
 	const q = `
 		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), expires_at, paid_at, created_at, updated_at
-		FROM transactions
+		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+	       expires_at, paid_at, created_at, updated_at
+		FROM transaction.inbound
 		WHERE merchant_id = $1
 		  AND ($2 = '' OR status = $2)
 		  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4))
@@ -134,7 +145,7 @@ func (r *PaymentRepository) ListByMerchantKeyset(
 		if err := rows.Scan(
 			&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &st,
-			&t.PaymentCode, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -157,7 +168,7 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	const q = `
-		UPDATE transactions
+		UPDATE transaction.inbound
 		SET status = $1,
 		    paid_at = CASE WHEN $1 = 'SUCCESS' AND paid_at IS NULL THEN NOW() ELSE paid_at END,
 		    updated_at = NOW()
@@ -173,9 +184,9 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	if outbox != nil {
 		const insertOutbox = `
 			INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, status, next_retry_at, created_at)
-			VALUES ($1,$2,$3,$4,$5,'PENDING',NOW(),NOW())`
+			VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING',NOW(),NOW())`
 		if _, err := tx.Exec(ctx, insertOutbox,
-			outbox.ID, outbox.AggregateType, outbox.AggregateID, outbox.EventType, outbox.Payload,
+			outbox.ID, outbox.AggregateType, outbox.AggregateID, outbox.EventType, string(outbox.Payload),
 		); err != nil {
 			return err
 		}
@@ -191,7 +202,7 @@ func (r *PaymentRepository) UpdateStatusAndRefund(
 	refundDelta int64,
 ) error {
 	const q = `
-		UPDATE transactions
+		UPDATE transaction.inbound
 		SET status = $1,
 		    refunded_amount = refunded_amount + $2,
 		    updated_at = NOW()
@@ -210,8 +221,9 @@ func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]
 	const q = `
 		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), expires_at, paid_at, created_at, updated_at
-		FROM transactions
+		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+	       expires_at, paid_at, created_at, updated_at
+		FROM transaction.inbound
 		WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS')
 		  AND created_at < NOW() - INTERVAL '2 minutes'
 		  AND vendor_ref_id IS NOT NULL
@@ -230,7 +242,7 @@ func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]
 		if err := rows.Scan(
 			&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &st,
-			&t.PaymentCode, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"payment-aggregator/internal/domain"
@@ -34,7 +35,7 @@ func (r *AdminQueryRepository) ChannelSummaries(ctx context.Context, from, to ti
 		       COALESCE(SUM(amount) FILTER (WHERE status = 'SUCCESS'), 0)::bigint,
 		       COALESCE(SUM(fee_amount) FILTER (WHERE status = 'SUCCESS'), 0)::bigint,
 		       COALESCE(SUM(refunded_amount), 0)::bigint
-		FROM transactions
+		FROM transaction.inbound
 		WHERE created_at >= $1 AND created_at < $2
 		GROUP BY payment_channel
 		ORDER BY COUNT(*) DESC, payment_channel`
@@ -56,34 +57,65 @@ func (r *AdminQueryRepository) ChannelSummaries(ctx context.Context, from, to ti
 	return out, rows.Err()
 }
 
-// ListTransactions returns transactions newest first, keyset-paginated on (created_at, id).
+// likePattern turns a user search into a substring LIKE pattern. % and _ and \ are escaped,
+// so the search text is matched literally.
+func likePattern(s string) any {
+	if s == "" {
+		return nil
+	}
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(s) + "%"
+}
+
+// ListTransactions returns incoming transactions newest first, keyset-paginated on (created_at, id).
 func (r *AdminQueryRepository) ListTransactions(ctx context.Context, f domain.TxFilter) ([]domain.TxListItem, error) {
 	const q = `
 		SELECT id::text, merchant_id, order_id, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, currency::text, status, amount, fee_amount, refunded_amount,
-		       created_at, paid_at
-		FROM transactions
-		WHERE created_at >= $1 AND created_at < $2
-		  AND ($3::text IS NULL OR payment_channel = $3)
-		  AND ($4::text IS NULL OR status = $4)
-		  AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))
+		       created_at, paid_at, settled_at, settled_task_id
+		FROM transaction.inbound
+		WHERE (
+		        ($3::boolean AND paid_at IS NOT NULL AND paid_at >= $4 AND paid_at < $5)
+		     OR (NOT $3::boolean AND created_at >= $1 AND created_at < $2)
+		      )
+		  AND ($6::text IS NULL OR payment_channel = $6)
+		  AND ($7::text IS NULL OR vendor_code = $7)
+		  AND ($8::text IS NULL OR status = $8)
+		  AND ($9::text IS NULL OR order_id ILIKE $9 ESCAPE '\' OR vendor_ref_id ILIKE $9 ESCAPE '\'
+		       OR id::text ILIKE $9 ESCAPE '\')
+		  AND ($10::timestamptz IS NULL OR (created_at, id) < ($10::timestamptz, $11::uuid))
 		ORDER BY created_at DESC, id DESC
-		LIMIT $7`
+		LIMIT $12`
 
-	var channel, status, beforeID any
-	var beforeTime any
+	var channel, vendor, status, search, beforeID, beforeTime any
+	paidMode := f.PaidFrom != nil || f.PaidTo != nil
+	paidFrom, paidTo := f.From, f.To // unused unless paidMode
+	if paidMode {
+		paidFrom, paidTo = time.Time{}, time.Time{}
+		if f.PaidFrom != nil {
+			paidFrom = *f.PaidFrom
+		}
+		if f.PaidTo != nil {
+			paidTo = *f.PaidTo
+		}
+	}
 	if f.Channel != "" {
 		channel = f.Channel
+	}
+	if f.Vendor != "" {
+		vendor = f.Vendor
 	}
 	if f.Status != "" {
 		status = f.Status
 	}
+	search = likePattern(f.Search)
 	if f.BeforeTime != nil {
 		beforeTime = *f.BeforeTime
 		beforeID = f.BeforeID
 	}
 
-	rows, err := r.replica.Query(ctx, q, f.From, f.To, channel, status, beforeTime, beforeID, f.Limit)
+	rows, err := r.replica.Query(ctx, q, f.From, f.To, paidMode, paidFrom, paidTo,
+		channel, vendor, status, search, beforeTime, beforeID, f.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +126,55 @@ func (r *AdminQueryRepository) ListTransactions(ctx context.Context, f domain.Tx
 		var t domain.TxListItem
 		if err := rows.Scan(&t.ID, &t.MerchantID, &t.OrderID, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Currency, &t.Status, &t.Amount, &t.FeeAmount, &t.RefundedAmount,
-			&t.CreatedAt, &t.PaidAt); err != nil {
+			&t.CreatedAt, &t.PaidAt, &t.SettledAt, &t.SettledTaskID); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListOutbounds returns settlements and disbursements newest first, keyset-paginated on (created_at, id).
+func (r *AdminQueryRepository) ListOutbounds(ctx context.Context, f domain.OutboundFilter) ([]domain.OutboundListItem, error) {
+	const q = `
+		SELECT id::text, type, merchant_id, vendor_code, period_date, gross_amount, fee_amount, net_amount,
+		       currency::text, COALESCE(destination_bank_code, ''), status, attempt,
+		       COALESCE(vendor_ref_id, ''), COALESCE(last_error, ''), created_at
+		FROM transaction.outbound
+		WHERE created_at >= $1 AND created_at < $2
+		  AND ($3::text IS NULL OR vendor_code = $3)
+		  AND ($4::text IS NULL OR status = $4)
+		  AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))
+		ORDER BY created_at DESC, id DESC
+		LIMIT $7`
+
+	var vendor, status, beforeID, beforeTime any
+	if f.Vendor != "" {
+		vendor = f.Vendor
+	}
+	if f.Status != "" {
+		status = f.Status
+	}
+	if f.BeforeTime != nil {
+		beforeTime = *f.BeforeTime
+		beforeID = f.BeforeID
+	}
+
+	rows, err := r.replica.Query(ctx, q, f.From, f.To, vendor, status, beforeTime, beforeID, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []domain.OutboundListItem{}
+	for rows.Next() {
+		var o domain.OutboundListItem
+		if err := rows.Scan(&o.ID, &o.Type, &o.MerchantID, &o.VendorCode, &o.PeriodDate, &o.GrossAmount,
+			&o.FeeAmount, &o.NetAmount, &o.Currency, &o.DestinationBank, &o.Status, &o.Attempt,
+			&o.VendorRefID, &o.LastError, &o.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
 	}
 	return out, rows.Err()
 }

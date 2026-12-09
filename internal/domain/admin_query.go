@@ -17,6 +17,8 @@ type TxListItem struct {
 	RefundedAmount int64      `json:"refunded_amount"`
 	CreatedAt      time.Time  `json:"created_at"`
 	PaidAt         *time.Time `json:"paid_at,omitempty"`
+	SettledAt      *time.Time `json:"settled_at,omitempty"`
+	SettledTaskID  *string    `json:"settled_task_id,omitempty"`
 }
 
 // ChannelSummary aggregates transactions of one payment channel in a time window.
@@ -56,11 +58,51 @@ type ExchangeDetail struct {
 	ResponseBodyTruncated bool         `json:"response_body_truncated"`
 }
 
-// TxFilter selects transactions in [From, To). Empty Channel or Status means any.
+// OutboundListItem is one settlement or disbursement (transaction.outbound) in the admin list.
+// The destination account number is left out on purpose; only the bank code is shown.
+type OutboundListItem struct {
+	ID              string    `json:"id"`
+	Type            string    `json:"type"`
+	MerchantID      string    `json:"merchant_id"`
+	VendorCode      string    `json:"vendor_code"`
+	PeriodDate      time.Time `json:"period_date"`
+	GrossAmount     int64     `json:"gross_amount"`
+	FeeAmount       int64     `json:"fee_amount"`
+	NetAmount       int64     `json:"net_amount"`
+	Currency        string    `json:"currency"`
+	DestinationBank string    `json:"destination_bank_code"`
+	Status          string    `json:"status"`
+	Attempt         int       `json:"attempt"`
+	VendorRefID     string    `json:"vendor_ref_id"`
+	LastError       string    `json:"last_error"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// TxFilter selects incoming transactions (transaction.inbound).
+//
+// The time range is [From, To) on created_at. When PaidFrom or PaidTo is set, the range is
+// instead [PaidFrom, PaidTo) on paid_at, and only paid rows match. Empty Channel, Vendor,
+// Status or Search means any. Search matches order_id, id or vendor_ref_id (substring).
+//
 // Before is the keyset cursor: only rows older than (BeforeTime, BeforeID) are returned.
 type TxFilter struct {
 	From, To   time.Time
+	PaidFrom   *time.Time
+	PaidTo     *time.Time
 	Channel    string
+	Vendor     string
+	Status     string
+	Search     string
+	Limit      int
+	BeforeTime *time.Time
+	BeforeID   string
+}
+
+// OutboundFilter selects settlements and disbursements in [From, To) on created_at.
+// Empty Vendor or Status means any. Before is the keyset cursor, as in TxFilter.
+type OutboundFilter struct {
+	From, To   time.Time
+	Vendor     string
 	Status     string
 	Limit      int
 	BeforeTime *time.Time

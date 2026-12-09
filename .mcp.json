@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "payment-aggregator": {
+      "command": "go",
+      "args": ["run", "./cmd/mcp"],
+      "env": {
+        "MCP_DATABASE_DSN": "${MCP_DATABASE_DSN:-}"
+      }
+    }
+  }
+}

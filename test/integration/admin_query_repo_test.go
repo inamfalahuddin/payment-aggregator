@@ -18,7 +18,7 @@ import (
 
 // TestAdminQueryRepository seeds transactions and logged exchanges for a test
 // channel, then checks summary, keyset paging, log filters and log detail.
-// Requires TEST_DATABASE_DSN with migrations 000001 to 000006 applied.
+// Requires TEST_DATABASE_DSN with migrations 000001 to 000011 applied.
 func TestAdminQueryRepository(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_DSN")
 	if dsn == "" {
@@ -33,7 +33,7 @@ func TestAdminQueryRepository(t *testing.T) {
 
 	const channel = "ITEST_ADMINQ"
 	cleanup := func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM transactions WHERE payment_channel = $1`, channel)
+		_, _ = pool.Exec(ctx, `DELETE FROM transaction.inbound WHERE payment_channel = $1`, channel)
 		_, _ = pool.Exec(ctx, `DELETE FROM http_exchanges WHERE merchant_id = 'itest-adminq'`)
 	}
 	cleanup()
@@ -42,7 +42,7 @@ func TestAdminQueryRepository(t *testing.T) {
 	statuses := []string{"SUCCESS", "PENDING", "FAILED"}
 	for i, st := range statuses {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO transactions (id, merchant_id, order_id, idempotency_key, vendor_code, payment_channel,
+			INSERT INTO transaction.inbound (id, merchant_id, order_id, idempotency_key, vendor_code, payment_channel,
 			                          amount, fee_amount, status, created_at, updated_at)
 			VALUES ($1, 'itest-adminq', $2, $3, 'XENDIT', $4, $5, $6, $7, NOW() - make_interval(secs => $8), NOW())`,
 			uuid.New(), "order-"+st, uuid.NewString(), channel, int64(100000*(i+1)), int64(2000), st, float64(i))
