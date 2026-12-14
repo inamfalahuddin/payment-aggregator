@@ -23,6 +23,10 @@ func domainErrorResponse(err error) (status int, code, msg string) {
 		return fiber.StatusForbidden, "FORBIDDEN", err.Error()
 	case errors.Is(err, domain.ErrInvalidStateTransition):
 		return fiber.StatusConflict, "INVALID_STATE_TRANSITION", err.Error()
+	case errors.Is(err, domain.ErrNoCallbackURL):
+		return fiber.StatusUnprocessableEntity, "NO_CALLBACK_URL", err.Error()
+	case errors.Is(err, domain.ErrNotifyInProgress):
+		return fiber.StatusConflict, "NOTIFY_IN_PROGRESS", err.Error()
 	case errors.Is(err, domain.ErrVendorUnavailable):
 		return fiber.StatusServiceUnavailable, "VENDOR_UNAVAILABLE", err.Error()
 	default:

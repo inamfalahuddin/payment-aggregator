@@ -19,6 +19,8 @@ type TxListItem struct {
 	PaidAt         *time.Time `json:"paid_at,omitempty"`
 	SettledAt      *time.Time `json:"settled_at,omitempty"`
 	SettledTaskID  *string    `json:"settled_task_id,omitempty"`
+	CallbackURL    string     `json:"callback_url"`
+	LastCallback   *CallbackSummary `json:"last_callback"`
 }
 
 // ChannelSummary aggregates transactions of one payment channel in a time window.
@@ -76,6 +78,8 @@ type OutboundListItem struct {
 	VendorRefID     string    `json:"vendor_ref_id"`
 	LastError       string    `json:"last_error"`
 	CreatedAt       time.Time `json:"created_at"`
+	CallbackURL     string    `json:"callback_url"`
+	LastCallback    *CallbackSummary `json:"last_callback"`
 }
 
 // TxFilter selects incoming transactions (transaction.inbound).

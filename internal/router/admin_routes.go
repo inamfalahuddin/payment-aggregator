@@ -30,6 +30,11 @@ func registerAdminRoutes(v1 fiber.Router, deps Dependencies) {
 	admin.Post("/transactions/:id/cancel", deps.PaymentHandler.AdminCancel)
 	admin.Post("/transactions/:id/refund", deps.PaymentHandler.AdminRefund)
 	admin.Get("/outbound", deps.AdminQueryHandler.Outbounds)
+	// Merchant callbacks: manual Notify and per-transaction delivery history.
+	admin.Post("/transactions/:id/notify", deps.AdminCallbackHandler.NotifyInbound)
+	admin.Get("/transactions/:id/callbacks", deps.AdminCallbackHandler.HistoryInbound)
+	admin.Post("/outbound/:id/notify", deps.AdminCallbackHandler.NotifyOutbound)
+	admin.Get("/outbound/:id/callbacks", deps.AdminCallbackHandler.HistoryOutbound)
 	admin.Get("/logs", deps.AdminQueryHandler.Logs)
 	admin.Get("/logs/:id", deps.AdminQueryHandler.LogDetail)
 }

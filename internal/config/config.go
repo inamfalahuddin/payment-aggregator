@@ -54,6 +54,12 @@ type Config struct {
 	DashboardUsername   string
 	DashboardPassword   string
 	DashboardSessionTTL time.Duration
+
+	// Merchant callbacks (automatic and manual notify).
+	CallbackTimeout      time.Duration // one HTTP attempt to the merchant
+	CallbackPollInterval time.Duration // how often the worker claims due jobs
+	CallbackBatchSize    int           // jobs claimed per tick
+	CallbackLease        time.Duration // how long a claimed job is locked before it is swept
 }
 
 // file mirrors the TOML layout. Vendor sections are read separately because
@@ -97,6 +103,12 @@ type file struct {
 		Password   string `toml:"password"`
 		SessionTTL string `toml:"session_ttl"`
 	} `toml:"dashboard"`
+	Callbacks struct {
+		Timeout      string `toml:"timeout"`
+		PollInterval string `toml:"poll_interval"`
+		BatchSize    int    `toml:"batch_size"`
+		Lease        string `toml:"lease"`
+	} `toml:"callbacks"`
 }
 
 type vendorSections struct {
@@ -212,6 +224,20 @@ func parse(raw []byte) (*Config, error) {
 	}
 	if cfg.DashboardSessionTTL, err = duration("dashboard.session_ttl", f.Dashboard.SessionTTL, 8*time.Hour); err != nil {
 		return nil, err
+	}
+
+	if cfg.CallbackTimeout, err = duration("callbacks.timeout", f.Callbacks.Timeout, 10*time.Second); err != nil {
+		return nil, err
+	}
+	if cfg.CallbackPollInterval, err = duration("callbacks.poll_interval", f.Callbacks.PollInterval, time.Second); err != nil {
+		return nil, err
+	}
+	if cfg.CallbackLease, err = duration("callbacks.lease", f.Callbacks.Lease, 60*time.Second); err != nil {
+		return nil, err
+	}
+	cfg.CallbackBatchSize = f.Callbacks.BatchSize
+	if cfg.CallbackBatchSize <= 0 {
+		cfg.CallbackBatchSize = 50
 	}
 
 	cfg.VendorSections = make(map[string]map[string]any)

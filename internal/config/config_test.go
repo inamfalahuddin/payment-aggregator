@@ -150,6 +150,41 @@ max_concurrent = 1000
 	}
 }
 
+func TestParse_CallbackDefaultsAndOverrides(t *testing.T) {
+	setValidEnv(t)
+	base := "[database]\nprimary_dsn = \"postgres://x\"\n\n[security]\naes_master_key_hex = \"" + validKeyHex + "\"\n\n[dashboard]\nusername = \"admin\"\npassword = \"s3cret\"\n"
+
+	t.Run("defaults when the section is absent", func(t *testing.T) {
+		cfg, err := parse([]byte(base))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if cfg.CallbackTimeout != 10*time.Second || cfg.CallbackPollInterval != time.Second ||
+			cfg.CallbackLease != 60*time.Second || cfg.CallbackBatchSize != 50 {
+			t.Fatalf("defaults wrong: timeout=%v poll=%v lease=%v batch=%d",
+				cfg.CallbackTimeout, cfg.CallbackPollInterval, cfg.CallbackLease, cfg.CallbackBatchSize)
+		}
+	})
+
+	t.Run("values from [callbacks]", func(t *testing.T) {
+		cfg, err := parse([]byte(base + "\n[callbacks]\ntimeout = \"3s\"\npoll_interval = \"500ms\"\nbatch_size = 20\nlease = \"30s\"\n"))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if cfg.CallbackTimeout != 3*time.Second || cfg.CallbackPollInterval != 500*time.Millisecond ||
+			cfg.CallbackLease != 30*time.Second || cfg.CallbackBatchSize != 20 {
+			t.Fatalf("overrides not read: %+v", cfg)
+		}
+	})
+
+	t.Run("invalid duration is refused", func(t *testing.T) {
+		_, err := parse([]byte(base + "\n[callbacks]\ntimeout = \"soon\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "callbacks.timeout") {
+			t.Fatalf("want callbacks.timeout error, got %v", err)
+		}
+	})
+}
+
 func TestParse_DashboardCredentials(t *testing.T) {
 	setValidEnv(t)
 	base := `

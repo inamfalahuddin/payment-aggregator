@@ -14,6 +14,7 @@ import (
 	"payment-aggregator/internal/domain"
 	"payment-aggregator/internal/repository/postgres"
 	"payment-aggregator/internal/resilience"
+	"payment-aggregator/internal/security"
 
 	"github.com/bytedance/sonic"
 	"github.com/google/uuid"
@@ -29,16 +30,26 @@ type CreatePaymentInput struct {
 	PreferredVendor string
 	CustomerName    string
 	CustomerEmail   string
+	// CallbackURL is optional. Empty means the merchant's default webhook_url is used.
+	CallbackURL string
 }
 
 type PaymentService struct {
 	repo     *postgres.PaymentRepository
 	registry *vendor.Registry
 	channels *channel.Router
+	// allowHTTPCallback permits http:// callback URLs. Only true in development.
+	allowHTTPCallback bool
 }
 
 func NewPaymentService(repo *postgres.PaymentRepository, registry *vendor.Registry, channels *channel.Router) *PaymentService {
 	return &PaymentService{repo: repo, registry: registry, channels: channels}
+}
+
+// WithAllowHTTPCallback sets whether http:// callback URLs are accepted (development only).
+func (s *PaymentService) WithAllowHTTPCallback(allow bool) *PaymentService {
+	s.allowHTTPCallback = allow
+	return s
 }
 
 func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInput) (*domain.Transaction, error) {
@@ -47,6 +58,12 @@ func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInpu
 	}
 	if in.Currency == "" {
 		in.Currency = "IDR"
+	}
+	// Checked before any vendor is called, so an invalid address never reaches a vendor.
+	if in.CallbackURL != "" {
+		if err := security.ValidateCallbackURL(in.CallbackURL, s.allowHTTPCallback); err != nil {
+			return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+		}
 	}
 
 	txID, err := uuid.NewV7()
@@ -110,6 +127,7 @@ func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInpu
 		PaymentCode:    vResp.PaymentCode,
 		PaymentMethod:  vResp.PaymentMethod,
 		PaymentURL:     vResp.PaymentURL,
+		CallbackURL:    in.CallbackURL,
 		ExpiresAt:      expiresAt,
 		CreatedAt:      now,
 		UpdatedAt:      now,

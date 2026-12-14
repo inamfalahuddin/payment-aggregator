@@ -51,14 +51,14 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 		INSERT INTO transaction.inbound (
 			id, merchant_id, order_id, idempotency_key, vendor_code, vendor_ref_id,
 			payment_channel, amount, fee_amount, refunded_amount, currency, status,
-			payment_code, payment_method, payment_url, expires_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`
+			payment_code, payment_method, payment_url, callback_url, expires_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`
 
 	_, err = tx.Exec(ctx, insertTx,
 		txData.ID, txData.MerchantID, txData.OrderID, txData.IdempotencyKey,
 		txData.VendorCode, txData.VendorRefID, txData.Channel, txData.Amount,
 		txData.FeeAmount, txData.RefundedAmount, txData.Currency, string(txData.Status),
-		txData.PaymentCode, txData.PaymentMethod, txData.PaymentURL, txData.ExpiresAt, txData.CreatedAt, txData.UpdatedAt,
+		txData.PaymentCode, txData.PaymentMethod, txData.PaymentURL, txData.CallbackURL, txData.ExpiresAt, txData.CreatedAt, txData.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 const txSelect = `
 	SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
 	       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-	       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+	       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''), COALESCE(callback_url, ''),
 	       expires_at, paid_at, created_at, updated_at
 	FROM transaction.inbound`
 
@@ -101,7 +101,7 @@ func (r *PaymentRepository) getTransaction(ctx context.Context, q string, args .
 	err := r.replica.QueryRow(ctx, q, args...).Scan(
 		&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 		&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &status,
-		&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+		&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.CallbackURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -123,7 +123,7 @@ func (r *PaymentRepository) ListByMerchantKeyset(
 	const q = `
 		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''), COALESCE(callback_url, ''),
 	       expires_at, paid_at, created_at, updated_at
 		FROM transaction.inbound
 		WHERE merchant_id = $1
@@ -145,7 +145,7 @@ func (r *PaymentRepository) ListByMerchantKeyset(
 		if err := rows.Scan(
 			&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &st,
-			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.CallbackURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -221,7 +221,7 @@ func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]
 	const q = `
 		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''),
+		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''), COALESCE(callback_url, ''),
 	       expires_at, paid_at, created_at, updated_at
 		FROM transaction.inbound
 		WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS')
@@ -242,7 +242,7 @@ func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]
 		if err := rows.Scan(
 			&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &st,
-			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
+			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.CallbackURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

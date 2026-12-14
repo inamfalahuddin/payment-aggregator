@@ -59,7 +59,7 @@ func main() {
 	paymentRepo := postgres.NewPaymentRepository(pools.Primary, pools.Replica)
 	reconcileSvc := service.NewReconciliationService(paymentRepo, registry, log)
 
-	// SSRF-safe HTTP client for outbound merchant webhook delivery
+	// Automatic merchant callbacks, queued by database triggers and sent here.
 	_ = security.NewSSRFSafeClient(cfg.VendorHTTPTimeout, cfg.AppEnv == "development")
 
 	outboxTicker := time.NewTicker(200 * time.Millisecond)

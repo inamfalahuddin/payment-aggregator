@@ -17,6 +17,7 @@ import (
 	"payment-aggregator/internal/middleware"
 	"payment-aggregator/internal/observability"
 	"payment-aggregator/internal/repository/postgres"
+	"payment-aggregator/internal/security"
 	"payment-aggregator/internal/router"
 	"payment-aggregator/internal/service"
 
@@ -86,7 +87,12 @@ func main() {
 	channelRouter := channel.NewRouter(channelStore, registry, channelHealth, metrics, 5*time.Second)
 	channelAdmin := channel.NewAdmin(channelStore, registry, channelRouter)
 
-	paymentSvc := service.NewPaymentService(paymentRepo, registry, channelRouter)
+	paymentSvc := service.NewPaymentService(paymentRepo, registry, channelRouter).WithAllowHTTPCallback(cfg.AppEnv == "development")
+
+	// Merchant callbacks: manual Notify from the dashboard. The worker sends automatic ones.
+	callbackRepo := postgres.NewMerchantCallbackRepository(pools.Primary)
+	callbackSender := service.NewCallbackSender(security.NewSSRFSafeClientNoRedirect(cfg.CallbackTimeout, cfg.AppEnv == "development"), cfg.AESMasterKey)
+	callbackNotifier := service.NewCallbackNotifier(callbackRepo, callbackSender, cfg.CallbackLease)
 	webhookSvc := service.NewWebhookService(paymentRepo, registry)
 	reportSvc := service.NewReportService(reportRepo)
 
@@ -151,6 +157,7 @@ func main() {
 		AdminHandler:       handler.NewAdminHandler(registry),
 		ChannelHandler:     handler.NewChannelHandler(channelAdmin, registry, channelHealth),
 		AdminQueryHandler:  handler.NewAdminQueryHandler(service.NewAdminQueries(postgres.NewAdminQueryRepository(pools.Replica))),
+		AdminCallbackHandler: handler.NewAdminCallbackHandler(callbackNotifier),
 	})
 
 	go func() {

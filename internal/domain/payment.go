@@ -31,6 +31,8 @@ var (
 	ErrTimestampExpired       = errors.New("timestamp expired")
 	ErrIdempotencyConflict    = errors.New("idempotency key reused with different payload")
 	ErrIdempotencyInProgress  = errors.New("request with same idempotency key is in progress")
+	ErrNoCallbackURL          = errors.New("transaction has no callback url")
+	ErrNotifyInProgress       = errors.New("a callback for this transaction is already being sent")
 )
 
 type Transaction struct {
@@ -51,7 +53,9 @@ type Transaction struct {
 	PaymentCode   string `json:"payment_code,omitempty"`
 	PaymentMethod string `json:"payment_method,omitempty"` // QRIS, VIRTUAL_ACCOUNT_BNI, CHECKOUT_LINK, ...
 	// PaymentURL is a hosted checkout page, set only when the vendor returned one.
-	PaymentURL string     `json:"payment_url,omitempty"`
+	PaymentURL string `json:"payment_url,omitempty"`
+	// CallbackURL is where notifications for this payment go. Snapshot at creation.
+	CallbackURL string     `json:"callback_url,omitempty"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	PaidAt     *time.Time `json:"paid_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`

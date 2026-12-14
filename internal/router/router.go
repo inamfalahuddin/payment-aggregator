@@ -45,6 +45,8 @@ type Dependencies struct {
 	ChannelHandler *handler.ChannelHandler
 
 	AdminQueryHandler *handler.AdminQueryHandler
+	// AdminCallbackHandler serves manual Notify and callback history.
+	AdminCallbackHandler *handler.AdminCallbackHandler
 
 	// DashboardAuth guards the monitoring dashboard. It must be set.
 	DashboardAuth *dashauth.Auth

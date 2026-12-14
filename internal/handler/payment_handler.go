@@ -27,6 +27,7 @@ type createPaymentRequest struct {
 	Currency        string `json:"currency"`
 	Channel         string `json:"channel"`
 	PreferredVendor string `json:"preferred_vendor"`
+	CallbackURL     string `json:"callback_url"`
 	Customer        struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
@@ -54,6 +55,7 @@ func (h *PaymentHandler) Create(c *fiber.Ctx) error {
 		PreferredVendor: req.PreferredVendor,
 		CustomerName:    req.Customer.Name,
 		CustomerEmail:   req.Customer.Email,
+		CallbackURL:     req.CallbackURL,
 	})
 	if err != nil {
 		return handleDomainError(c, err)

@@ -72,8 +72,15 @@ func (r *AdminQueryRepository) ListTransactions(ctx context.Context, f domain.Tx
 	const q = `
 		SELECT id::text, merchant_id, order_id, vendor_code, COALESCE(vendor_ref_id, ''),
 		       payment_channel, currency::text, status, amount, fee_amount, refunded_amount,
-		       created_at, paid_at, settled_at, settled_task_id
+		       created_at, paid_at, settled_at, settled_task_id, COALESCE(callback_url, ''),
+		       lc.state, lc.last_http_status, lc.updated_at
 		FROM transaction.inbound
+		LEFT JOIN LATERAL (
+		    SELECT mc.state, mc.last_http_status, mc.updated_at
+		    FROM transaction.merchant_callbacks mc
+		    WHERE mc.direction = 'INBOUND' AND mc.transaction_id = transaction.inbound.id
+		    ORDER BY mc.created_at DESC LIMIT 1
+		) lc ON TRUE
 		WHERE (
 		        ($3::boolean AND paid_at IS NOT NULL AND paid_at >= $4 AND paid_at < $5)
 		     OR (NOT $3::boolean AND created_at >= $1 AND created_at < $2)
@@ -124,11 +131,16 @@ func (r *AdminQueryRepository) ListTransactions(ctx context.Context, f domain.Tx
 	out := []domain.TxListItem{}
 	for rows.Next() {
 		var t domain.TxListItem
+		var lcState *string
+		var lcHTTP *int
+		var lcUpdated *time.Time
 		if err := rows.Scan(&t.ID, &t.MerchantID, &t.OrderID, &t.VendorCode, &t.VendorRefID,
 			&t.Channel, &t.Currency, &t.Status, &t.Amount, &t.FeeAmount, &t.RefundedAmount,
-			&t.CreatedAt, &t.PaidAt, &t.SettledAt, &t.SettledTaskID); err != nil {
+			&t.CreatedAt, &t.PaidAt, &t.SettledAt, &t.SettledTaskID, &t.CallbackURL,
+			&lcState, &lcHTTP, &lcUpdated); err != nil {
 			return nil, err
 		}
+		t.LastCallback = lastCallbackSummary(lcState, lcHTTP, lcUpdated)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -139,8 +151,15 @@ func (r *AdminQueryRepository) ListOutbounds(ctx context.Context, f domain.Outbo
 	const q = `
 		SELECT id::text, type, merchant_id, vendor_code, period_date, gross_amount, fee_amount, net_amount,
 		       currency::text, COALESCE(destination_bank_code, ''), status, attempt,
-		       COALESCE(vendor_ref_id, ''), COALESCE(last_error, ''), created_at
+		       COALESCE(vendor_ref_id, ''), COALESCE(last_error, ''), created_at, COALESCE(callback_url, ''),
+		       lc.state, lc.last_http_status, lc.updated_at
 		FROM transaction.outbound
+		LEFT JOIN LATERAL (
+		    SELECT mc.state, mc.last_http_status, mc.updated_at
+		    FROM transaction.merchant_callbacks mc
+		    WHERE mc.direction = 'OUTBOUND' AND mc.transaction_id = transaction.outbound.id
+		    ORDER BY mc.created_at DESC LIMIT 1
+		) lc ON TRUE
 		WHERE created_at >= $1 AND created_at < $2
 		  AND ($3::text IS NULL OR vendor_code = $3)
 		  AND ($4::text IS NULL OR status = $4)
@@ -169,11 +188,16 @@ func (r *AdminQueryRepository) ListOutbounds(ctx context.Context, f domain.Outbo
 	out := []domain.OutboundListItem{}
 	for rows.Next() {
 		var o domain.OutboundListItem
+		var lcState *string
+		var lcHTTP *int
+		var lcUpdated *time.Time
 		if err := rows.Scan(&o.ID, &o.Type, &o.MerchantID, &o.VendorCode, &o.PeriodDate, &o.GrossAmount,
 			&o.FeeAmount, &o.NetAmount, &o.Currency, &o.DestinationBank, &o.Status, &o.Attempt,
-			&o.VendorRefID, &o.LastError, &o.CreatedAt); err != nil {
+			&o.VendorRefID, &o.LastError, &o.CreatedAt, &o.CallbackURL,
+			&lcState, &lcHTTP, &lcUpdated); err != nil {
 			return nil, err
 		}
+		o.LastCallback = lastCallbackSummary(lcState, lcHTTP, lcUpdated)
 		out = append(out, o)
 	}
 	return out, rows.Err()

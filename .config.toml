@@ -42,6 +42,13 @@ username = "admin"
 password = "password"
 session_ttl = "8h"
 
+[callbacks]
+# Merchant callbacks (automatic and manual Notify). Defaults apply when omitted.
+timeout = "10s"        # one HTTP attempt to the merchant
+poll_interval = "1s"   # how often the worker claims due callbacks
+batch_size = 50        # callbacks claimed per tick
+lease = "60s"          # a claimed callback is swept back if the process dies
+
 [vendors]
 enabled = ["${VENDORS_ENABLED:-xendit,doku,midtrans,manjo}"]
 default = "${VENDORS_DEFAULT:-xendit}"
