@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"payment-aggregator/internal/adapter/provider"
 	"payment-aggregator/internal/channel"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 )
 
 type CreatePaymentInput struct {
@@ -38,12 +40,13 @@ type PaymentService struct {
 	repo     *postgres.PaymentRepository
 	registry *vendor.Registry
 	channels *channel.Router
+	refunds  *RefundService
 	// allowHTTPCallback permits http:// callback URLs. Only true in development.
 	allowHTTPCallback bool
 }
 
 func NewPaymentService(repo *postgres.PaymentRepository, registry *vendor.Registry, channels *channel.Router) *PaymentService {
-	return &PaymentService{repo: repo, registry: registry, channels: channels}
+	return &PaymentService{repo: repo, registry: registry, channels: channels, refunds: NewRefundService(repo, registry, zerolog.Nop())}
 }
 
 // WithAllowHTTPCallback sets whether http:// callback URLs are accepted (development only).
@@ -58,6 +61,14 @@ func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInpu
 	}
 	if in.Currency == "" {
 		in.Currency = "IDR"
+	}
+	// What the database cannot store is refused before the vendor creates a payment for it.
+	if err := errors.Join(
+		checkText("order_id", in.OrderID, 64),
+		checkText("channel", in.Channel, 32),
+		checkText("currency", in.Currency, 3),
+	); err != nil {
+		return nil, err
 	}
 	// Checked before any vendor is called, so an invalid address never reaches a vendor.
 	if in.CallbackURL != "" {
@@ -119,6 +130,7 @@ func (s *PaymentService) CreatePayment(ctx context.Context, in CreatePaymentInpu
 		IdempotencyKey: in.IdempotencyKey,
 		VendorCode:     vendorCode,
 		VendorRefID:    vResp.VendorRefID,
+		VendorReferenceNo: vResp.ReferenceNo,
 		Channel:        in.Channel,
 		Amount:         in.Amount,
 		FeeAmount:      calculateFee(in.Channel, in.Amount),
@@ -227,20 +239,26 @@ func (s *PaymentService) AdminCancelPayment(ctx context.Context, id uuid.UUID) (
 
 // RefundPayment is the merchant path: the transaction must belong to merchantID.
 func (s *PaymentService) RefundPayment(ctx context.Context, merchantID string, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+	if err := checkText("reason", reason, 0); err != nil {
+		return nil, err
+	}
 	txData, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
 	if err != nil {
 		return nil, err
 	}
-	return s.refund(ctx, txData, amount, reason)
+	return s.refunds.refund(ctx, txData.VendorCode, txData.ID, amount, reason)
 }
 
 // AdminRefundPayment is the operator path: the transaction is found for any merchant.
 func (s *PaymentService) AdminRefundPayment(ctx context.Context, id uuid.UUID, amount int64, reason string) (*domain.Transaction, error) {
+	if err := checkText("reason", reason, 0); err != nil {
+		return nil, err
+	}
 	txData, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return s.refund(ctx, txData, amount, reason)
+	return s.refunds.refund(ctx, txData.VendorCode, txData.ID, amount, reason)
 }
 
 // cancel expires the vendor's QR, then records CANCELLED. Both merchant and operator paths end here.
@@ -252,44 +270,29 @@ func (s *PaymentService) cancel(ctx context.Context, txData *domain.Transaction)
 	if err != nil {
 		return nil, err
 	}
-	if err := entry.Vendor.CancelPayment(ctx, txData.VendorRefID); err != nil {
+	if err := entry.Vendor.CancelPayment(ctx, txData.VendorRef()); err != nil {
+		if resilience.IsTransient(err) {
+			return nil, fmt.Errorf("%w: %v", domain.ErrVendorUnavailable, err)
+		}
 		return nil, err
 	}
-	if err := s.repo.UpdateStatusAndRefund(ctx, txData.ID, txData.MerchantID, domain.StatusCancelled, 0); err != nil {
+	if err := s.repo.UpdateStatus(ctx, txData.ID, txData.MerchantID, domain.StatusCancelled); err != nil {
 		return nil, err
 	}
 	txData.Status = domain.StatusCancelled
 	return txData, nil
 }
 
-// refund sends the refund to the vendor, then records it. Both merchant and operator paths end here.
-func (s *PaymentService) refund(ctx context.Context, txData *domain.Transaction, amount int64, reason string) (*domain.Transaction, error) {
-	if amount <= 0 {
-		return nil, fmt.Errorf("%w: refund amount must be > 0", domain.ErrValidation)
+// checkText refuses text that does not fit its database column (max characters, 0 for no
+// limit) or that PostgreSQL cannot store at all.
+func checkText(field, value string, max int) error {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%w: %s contains invalid characters", domain.ErrValidation, field)
 	}
-	if txData.RefundedAmount+amount > txData.Amount {
-		return nil, fmt.Errorf("%w: refund exceeds remaining amount", domain.ErrValidation)
+	if max > 0 && utf8.RuneCountInString(value) > max {
+		return fmt.Errorf("%w: %s must be at most %d characters", domain.ErrValidation, field, max)
 	}
-	nextStatus := domain.StatusPartiallyRefunded
-	if txData.RefundedAmount+amount == txData.Amount {
-		nextStatus = domain.StatusRefunded
-	}
-	if !txData.Status.CanTransitionTo(nextStatus) {
-		return nil, domain.ErrInvalidStateTransition
-	}
-	entry, err := s.registry.Get(txData.VendorCode)
-	if err != nil {
-		return nil, err
-	}
-	if err := entry.Vendor.RefundPayment(ctx, txData.VendorRefID, amount, reason); err != nil {
-		return nil, err
-	}
-	if err := s.repo.UpdateStatusAndRefund(ctx, txData.ID, txData.MerchantID, nextStatus, amount); err != nil {
-		return nil, err
-	}
-	txData.Status = nextStatus
-	txData.RefundedAmount += amount
-	return txData, nil
+	return nil
 }
 
 func calculateFee(channel string, amount int64) int64 {

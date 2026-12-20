@@ -40,7 +40,7 @@ func TestCreatePayment_QRISChargeWithBasicAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.VendorRefID != "tx-9" || res.PaymentCode != "QRDATA" {
+	if res.VendorRefID != "tx-9" || res.PaymentCode != "QRDATA" || res.PaymentMethod != "QRIS" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 }
@@ -60,7 +60,7 @@ func TestVendorErrors_5xxIsTransient(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	_, err := c.GetPaymentStatus(context.Background(), "tx-1")
+	_, err := c.GetPaymentStatus(context.Background(), domain.VendorPaymentRef{VendorRefID: "tx-1"})
 	var transient *resilience.TransientError
 	if !errors.As(err, &transient) {
 		t.Fatalf("5xx must be a transient error for retry/breaker, got %v", err)
@@ -74,7 +74,7 @@ func TestGetPaymentStatus_Settlement(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"transaction_status":"settlement"}`))
 	})
-	got, err := c.GetPaymentStatus(context.Background(), "tx-7")
+	got, err := c.GetPaymentStatus(context.Background(), domain.VendorPaymentRef{VendorRefID: "tx-7"})
 	if err != nil || got != domain.StatusSuccess {
 		t.Fatalf("want SUCCESS, got %s (%v)", got, err)
 	}
@@ -87,7 +87,7 @@ func TestRefundPayment_PostsAmountAndReason(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
-	if err := c.RefundPayment(context.Background(), "tx-3", 500, "customer_request"); err != nil {
+	if err := c.RefundPayment(context.Background(), domain.VendorRefundRequest{VendorPaymentRef: domain.VendorPaymentRef{VendorRefID: "tx-3"}, RefundNo: "refund-1", Amount: 500, Reason: "customer_request"}); err != nil {
 		t.Fatal(err)
 	}
 }

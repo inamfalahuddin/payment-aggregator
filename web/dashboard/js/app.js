@@ -14,7 +14,6 @@ const ALIASES = { ikhtisar: 'monitoring', broker: 'monitoring' };
 const root = document.getElementById('page');
 const statusEl = document.getElementById('status');
 const roleEl = document.getElementById('role');
-const themeEl = document.getElementById('theme');
 
 let current = null;
 let currentName = null;
@@ -48,23 +47,10 @@ function route() {
 roleEl.value = getAdminRole();
 roleEl.addEventListener('change', () => setAdminRole(roleEl.value.trim() || 'ADMIN'));
 
-const storedTheme = localStorage.getItem('pa-theme') ?? 'system';
-themeEl.value = storedTheme;
-applyTheme(storedTheme);
-themeEl.addEventListener('change', () => {
-  localStorage.setItem('pa-theme', themeEl.value);
-  applyTheme(themeEl.value);
-});
-
 document.getElementById('logout').addEventListener('click', async () => {
   await fetch('/dashboard/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
   location.replace('/dashboard/login');
 });
-
-function applyTheme(theme) {
-  if (theme === 'system') document.documentElement.removeAttribute('data-theme');
-  else document.documentElement.setAttribute('data-theme', theme);
-}
 
 window.addEventListener('hashchange', route);
 route();

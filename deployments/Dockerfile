@@ -9,6 +9,9 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/mock-doku ./cmd/mock-doku
 
 FROM golang:1.23-alpine AS dev
 RUN apk add --no-cache git ca-certificates tzdata \
@@ -31,3 +34,19 @@ COPY --from=builder /src/.config.toml /etc/payment-aggregator/config.toml
 ENV CONFIG_FILE=/etc/payment-aggregator/config.toml
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/worker"]
+
+# Database tools: migrate (runs migrations/) and seed (dev merchant). Run with docker compose.
+FROM gcr.io/distroless/static-debian12:nonroot AS tools
+COPY --from=builder /out/migrate /usr/local/bin/migrate
+COPY --from=builder /out/seed /usr/local/bin/seed
+COPY --from=builder /src/migrations /etc/payment-aggregator/migrations
+ENV MIGRATIONS_DIR=/etc/payment-aggregator/migrations
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/migrate"]
+
+# DOKU QRIS mock for local development (docker-compose.mock.yml).
+FROM gcr.io/distroless/static-debian12:nonroot AS mock-doku
+COPY --from=builder /out/mock-doku /usr/local/bin/mock-doku
+USER nonroot:nonroot
+EXPOSE 8090
+ENTRYPOINT ["/usr/local/bin/mock-doku"]

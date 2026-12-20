@@ -20,7 +20,8 @@ type Attempt struct {
 }
 
 // Outcome is the result of Dispatch. Vendor is the last vendor that was called,
-// or the one that produced the response on success.
+// or the one that produced the response on success. When Dispatch stops on an
+// error, Response holds at most the vendor reference, for reconciliation.
 type Outcome struct {
 	Vendor   string
 	Response domain.VendorCreateResponse
@@ -76,6 +77,8 @@ func Dispatch(ctx context.Context, candidates []string, health *Health, exec Exe
 		}
 		out.Attempts = append(out.Attempts, Attempt{Vendor: code, Err: err})
 		if !shouldFailover(err) {
+			// The vendor may hold the payment. Keep the reference it can be found by.
+			out.Response = resp
 			return out, err
 		}
 		lastErr = err

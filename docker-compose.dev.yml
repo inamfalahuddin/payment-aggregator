@@ -1,5 +1,9 @@
 services:
   api:
+    # Mode dev meng-compile Go di dalam container (satu proses compile bisa >1.5GB),
+    # jadi butuh limit lebih besar dari runtime di docker-compose.yml.
+    mem_limit: ${API_DEV_MEM_LIMIT:-4g}
+    memswap_limit: ${API_DEV_MEM_LIMIT:-4g}
     build:
       context: .
       dockerfile: deployments/Dockerfile
@@ -10,6 +14,8 @@ services:
     command: ["air", "-c", ".air.toml"]
 
   worker:
+    mem_limit: ${WORKER_DEV_MEM_LIMIT:-4g}
+    memswap_limit: ${WORKER_DEV_MEM_LIMIT:-4g}
     build:
       context: .
       dockerfile: deployments/Dockerfile

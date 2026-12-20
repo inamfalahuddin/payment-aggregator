@@ -106,7 +106,7 @@ func TestCreatePayment_SignsBodyAndCachesToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.VendorRefID != "REF-1" || res.PaymentCode != "QRDATA" {
+		if res.VendorRefID != "REF-1" || res.PaymentCode != "QRDATA" || res.PaymentMethod != "QRIS" {
 			t.Fatalf("unexpected result: %+v", res)
 		}
 	}
@@ -146,10 +146,10 @@ func TestVendorServerError_IsTransient(t *testing.T) {
 func TestCancelAndStatus_ReturnExplicitErrors(t *testing.T) {
 	keyPEM, _ := testKeyPEM(t)
 	c, _ := NewClient("https://api.example.test", "client-1", "secret", "M-1", keyPEM, time.Second, 1)
-	if err := c.CancelPayment(context.Background(), "REF-1"); !errors.Is(err, domain.ErrValidation) {
+	if err := c.CancelPayment(context.Background(), domain.VendorPaymentRef{VendorRefID: "REF-1"}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("cancel must be an explicit validation error, got %v", err)
 	}
-	if _, err := c.GetPaymentStatus(context.Background(), "REF-1"); err == nil || !strings.Contains(err.Error(), "not implemented") {
+	if _, err := c.GetPaymentStatus(context.Background(), domain.VendorPaymentRef{VendorRefID: "REF-1"}); err == nil || !strings.Contains(err.Error(), "not implemented") {
 		t.Fatalf("status must be an explicit not-implemented error, got %v", err)
 	}
 }

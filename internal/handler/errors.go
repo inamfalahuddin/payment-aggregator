@@ -27,6 +27,13 @@ func domainErrorResponse(err error) (status int, code, msg string) {
 		return fiber.StatusUnprocessableEntity, "NO_CALLBACK_URL", err.Error()
 	case errors.Is(err, domain.ErrNotifyInProgress):
 		return fiber.StatusConflict, "NOTIFY_IN_PROGRESS", err.Error()
+	case errors.Is(err, domain.ErrRefundInProgress):
+		return fiber.StatusConflict, "REFUND_IN_PROGRESS", err.Error()
+	case errors.Is(err, domain.ErrRefundUnresolved):
+		return fiber.StatusConflict, "REFUND_UNRESOLVED", err.Error()
+	case errors.Is(err, domain.ErrRefundOutcomeUnknown):
+		// 5xx, so the same Idempotency-Key may be used to try again.
+		return fiber.StatusServiceUnavailable, "REFUND_OUTCOME_UNKNOWN", domain.ErrRefundOutcomeUnknown.Error() + "; retry with the same amount"
 	case errors.Is(err, domain.ErrVendorUnavailable):
 		return fiber.StatusServiceUnavailable, "VENDOR_UNAVAILABLE", err.Error()
 	default:

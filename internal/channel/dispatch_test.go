@@ -171,3 +171,13 @@ func TestDispatch_StopsWhenContextCancelled(t *testing.T) {
 		t.Fatalf("no vendor may be called after cancellation, calls=%v", s.calls)
 	}
 }
+
+func TestDispatch_AmbiguousErrorKeepsVendorReference(t *testing.T) {
+	timeout := &resilience.TransientError{Err: errors.New("timeout")}
+	out, err := Dispatch(context.Background(), []string{"A"}, newHealth(), func(context.Context, string) (domain.VendorCreateResponse, error) {
+		return domain.VendorCreateResponse{VendorRefID: "ref-1"}, timeout
+	})
+	if !errors.Is(err, timeout) || out.Response.VendorRefID != "ref-1" {
+		t.Fatalf("out = %+v, err = %v; want ref-1 kept for reconciliation", out, err)
+	}
+}

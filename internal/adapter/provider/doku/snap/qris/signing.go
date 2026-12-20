@@ -86,8 +86,3 @@ func externalID(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
 	return strconv.FormatUint(binary.BigEndian.Uint64(sum[:8]), 10)
 }
-
-// newRefundRef returns a partnerRefundNo. Each refund attempt gets a new one.
-func newRefundRef(vendorRefID string, now time.Time) string {
-	return externalID(vendorRefID + "|refund|" + strconv.FormatInt(now.UnixNano(), 10))
-}

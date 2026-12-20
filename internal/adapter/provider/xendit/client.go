@@ -73,14 +73,14 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return domain.VendorCreateResponse{}, fmt.Errorf("%w: xendit status %d", domain.ErrValidation, resp.StatusCode)
+		return domain.VendorCreateResponse{}, fmt.Errorf("%w: xendit status %d", vendor.RejectionError(resp.StatusCode), resp.StatusCode)
 	}
 
 	return fromXenditCreateResponse(body)
 }
 
-func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (domain.TransactionStatus, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v2/invoices/"+vendorRefID, nil)
+func (c *Client) GetPaymentStatus(ctx context.Context, ref domain.VendorPaymentRef) (domain.TransactionStatus, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v2/invoices/"+ref.VendorRefID, nil)
 	if err != nil {
 		return "", err
 	}
@@ -110,8 +110,8 @@ func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (doma
 	return mapXenditStatus(parsed.Status), nil
 }
 
-func (c *Client) CancelPayment(ctx context.Context, vendorRefID string) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/invoices/"+vendorRefID+"/expire!", nil)
+func (c *Client) CancelPayment(ctx context.Context, ref domain.VendorPaymentRef) error {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/invoices/"+ref.VendorRefID+"/expire!", nil)
 	if err != nil {
 		return err
 	}
@@ -130,11 +130,11 @@ func (c *Client) CancelPayment(ctx context.Context, vendorRefID string) error {
 	return nil
 }
 
-func (c *Client) RefundPayment(ctx context.Context, vendorRefID string, amount int64, reason string) error {
+func (c *Client) RefundPayment(ctx context.Context, req domain.VendorRefundRequest) error {
 	payload, err := sonic.Marshal(map[string]any{
-		"invoice_id": vendorRefID,
-		"amount":     amount,
-		"reason":     reason,
+		"invoice_id": req.VendorRefID,
+		"amount":     req.Amount,
+		"reason":     req.Reason,
 	})
 	if err != nil {
 		return err

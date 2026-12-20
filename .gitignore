@@ -4,3 +4,9 @@
 # DOKU QRIS keys: never commit
 secrets/
 *.pem
+
+# Generated keys for the DOKU mock (make mock-keys)
+.mock/
+
+# Locally built binaries (never commit)
+tmp/

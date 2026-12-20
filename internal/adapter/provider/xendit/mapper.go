@@ -16,6 +16,27 @@ type xenditCreatePayload struct {
 	Amount     int64  `json:"amount"`
 	Currency   string `json:"currency"`
 	PayerEmail string `json:"payer_email,omitempty"`
+	// PaymentMethods limits the invoice page. Absent means every method active on the account.
+	PaymentMethods []string `json:"payment_methods,omitempty"`
+}
+
+// vaBanks are the Indonesian bank codes of Xendit invoices (BankCode in the Xendit SDK).
+var vaBanks = map[string]bool{
+	"BCA": true, "BNI": true, "BRI": true, "MANDIRI": true, "PERMATA": true,
+	"BSI": true, "BJB": true, "CIMB": true, "SAHABAT_SAMPOERNA": true,
+}
+
+// paymentMethodsFor maps our channel code (QRIS, VA_<bank>) to Xendit's method code.
+// For any other code it returns nil, so the customer chooses on the invoice page.
+func paymentMethodsFor(channel string) []string {
+	code := strings.ToUpper(strings.TrimSpace(channel))
+	if code == "QRIS" {
+		return []string{"QRIS"}
+	}
+	if bank, ok := strings.CutPrefix(code, "VA_"); ok && vaBanks[bank] {
+		return []string{bank}
+	}
+	return nil
 }
 
 type xenditInvoiceResponse struct {
@@ -33,6 +54,8 @@ func toXenditCreatePayload(req domain.VendorCreateRequest) xenditCreatePayload {
 		Amount:     req.Amount,
 		Currency:   req.Currency,
 		PayerEmail: req.CustomerEmail,
+
+		PaymentMethods: paymentMethodsFor(req.Channel),
 	}
 }
 

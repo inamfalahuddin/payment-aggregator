@@ -1,4 +1,4 @@
-.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build
+.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build migrate migrate-status migrate-down seed mock-keys up-mock down-mock
 
 up:
 	docker compose up -d --build
@@ -32,3 +32,33 @@ lint:
 
 loadtest:
 	docker compose --profile loadtest run --rm k6
+
+# Database. `up` also runs migrate automatically before api and worker start.
+# --build: the migrations are baked into the image, so an old image misses new files.
+migrate:
+	docker compose run --build --rm migrate up
+
+migrate-status:
+	docker compose run --build --rm migrate status
+
+migrate-down:
+	docker compose run --build --rm migrate down
+
+seed:
+	docker compose --profile seed run --build --rm seed
+
+# Throwaway RSA pair for the DOKU mock. World-readable because the containers
+# run as another user; never use these keys with the real DOKU.
+mock-keys: .mock/doku/doku_qris_public.pem
+
+.mock/doku/doku_qris_public.pem:
+	mkdir -p .mock/doku
+	openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out .mock/doku/doku_qris_private.pem
+	openssl pkey -in .mock/doku/doku_qris_private.pem -pubout -out $@
+	chmod 644 .mock/doku/*.pem
+
+up-mock: mock-keys
+	docker compose -f docker-compose.yml -f docker-compose.mock.yml up -d --build
+
+down-mock:
+	docker compose -f docker-compose.yml -f docker-compose.mock.yml down

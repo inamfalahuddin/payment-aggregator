@@ -46,8 +46,9 @@ func (r *IdempotencyRepository) Get(ctx context.Context, merchantID, key string)
 func (r *IdempotencyRepository) Save(ctx context.Context, rec IdempotencyRecord) error {
 	const q = `
 		INSERT INTO idempotency_records (merchant_id, idempotency_key, request_hash, status_code, response_body)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES ($1, $2, $3, $4, $5::jsonb)
 		ON CONFLICT (merchant_id, idempotency_key) DO NOTHING`
-	_, err := r.pool.Exec(ctx, q, rec.MerchantID, rec.IdempotencyKey, rec.RequestHash, rec.StatusCode, rec.ResponseBody)
+	// As a string: our connections use the simple protocol, which sends []byte as bytea.
+	_, err := r.pool.Exec(ctx, q, rec.MerchantID, rec.IdempotencyKey, rec.RequestHash, rec.StatusCode, string(rec.ResponseBody))
 	return err
 }

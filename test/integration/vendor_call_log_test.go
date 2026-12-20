@@ -33,11 +33,11 @@ func (v vlogVendor) CreatePayment(context.Context, domain.VendorCreateRequest) (
 	}
 	return domain.VendorCreateResponse{VendorRefID: "vlog-ref", Status: domain.StatusPending, PaymentCode: "8808"}, nil
 }
-func (v vlogVendor) GetPaymentStatus(context.Context, string) (domain.TransactionStatus, error) {
+func (v vlogVendor) GetPaymentStatus(context.Context, domain.VendorPaymentRef) (domain.TransactionStatus, error) {
 	return "", nil
 }
-func (v vlogVendor) CancelPayment(context.Context, string) error                { return nil }
-func (v vlogVendor) RefundPayment(context.Context, string, int64, string) error { return nil }
+func (v vlogVendor) CancelPayment(context.Context, domain.VendorPaymentRef) error                { return nil }
+func (v vlogVendor) RefundPayment(context.Context, domain.VendorRefundRequest) error { return nil }
 func (v vlogVendor) VerifyWebhook(map[string]string, []byte) error              { return nil }
 func (v vlogVendor) ParseWebhook([]byte) (domain.VendorWebhookEvent, error) {
 	return domain.VendorWebhookEvent{}, nil
@@ -141,6 +141,8 @@ func TestVendorCallLog(t *testing.T) {
 }
 
 func newVlogService(t *testing.T, pool *pgxpool.Pool, logs *postgres.VendorCallLogRepository, v domain.PaymentVendor) *service.PaymentService {
+	// A listed channel without vendors uses the default vendor.
+	mustExec(t, pool, `INSERT INTO channels (code, name, enabled) VALUES ('VA_BCA', 'test', false) ON CONFLICT DO NOTHING`)
 	t.Helper()
 	reg := vendor.NewRegistry(nil)
 	reg.SetCallLogger(logs)

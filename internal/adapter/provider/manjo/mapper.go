@@ -99,3 +99,6 @@ func mapManjoStatus(code string) domain.TransactionStatus {
 		return domain.StatusPending
 	}
 }
+
+// SupportsChannel implements domain.ChannelChecker.
+func (c *Client) SupportsChannel(code string) bool { return strings.EqualFold(code, qrisChannel) }

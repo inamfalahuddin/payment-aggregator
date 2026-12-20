@@ -51,5 +51,5 @@ func (s *WebhookService) HandleVendorWebhook(ctx context.Context, vendorParam st
 		Payload:       payload,
 	}
 
-	return event, s.repo.UpdateStatusByVendorRefWithOutbox(ctx, vendorCode, event.VendorRefID, event.Status, outbox)
+	return event, s.repo.UpdateStatusByVendorRefWithOutbox(ctx, vendorCode, event.VendorRefID, "", event.Status, outbox)
 }

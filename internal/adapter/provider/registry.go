@@ -218,6 +218,20 @@ func (r *Registry) Codes() []string {
 }
 
 // IsRegistered reports whether a vendor code is loaded in this process.
+// SupportsChannel asks the vendor whether it serves the channel. known is false when the
+// vendor does not say.
+func (r *Registry) SupportsChannel(code, channel string) (supported, known bool) {
+	entry, err := r.Get(code)
+	if err != nil {
+		return false, false
+	}
+	c, ok := entry.Vendor.(domain.ChannelChecker)
+	if !ok {
+		return false, false
+	}
+	return c.SupportsChannel(channel), true
+}
+
 func (r *Registry) IsRegistered(code string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -92,13 +92,13 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		return domain.VendorCreateResponse{}, err
 	}
 	if status < 200 || status >= 300 {
-		return domain.VendorCreateResponse{}, fmt.Errorf("%w: midtrans charge status %d: %s", domain.ErrValidation, status, string(body))
+		return domain.VendorCreateResponse{}, fmt.Errorf("%w: midtrans charge status %d: %s", vendor.RejectionError(status), status, string(body))
 	}
 	return fromChargeResponse(body)
 }
 
-func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (domain.TransactionStatus, error) {
-	status, body, err := c.do(ctx, http.MethodGet, "/v2/"+url.PathEscape(vendorRefID)+"/status", nil)
+func (c *Client) GetPaymentStatus(ctx context.Context, ref domain.VendorPaymentRef) (domain.TransactionStatus, error) {
+	status, body, err := c.do(ctx, http.MethodGet, "/v2/"+url.PathEscape(ref.VendorRefID)+"/status", nil)
 	if err != nil {
 		return "", err
 	}
@@ -112,8 +112,8 @@ func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (doma
 	return mapMidtransStatus(parsed.TransactionStatus, parsed.FraudStatus), nil
 }
 
-func (c *Client) CancelPayment(ctx context.Context, vendorRefID string) error {
-	status, _, err := c.do(ctx, http.MethodPost, "/v2/"+url.PathEscape(vendorRefID)+"/cancel", nil)
+func (c *Client) CancelPayment(ctx context.Context, ref domain.VendorPaymentRef) error {
+	status, _, err := c.do(ctx, http.MethodPost, "/v2/"+url.PathEscape(ref.VendorRefID)+"/cancel", nil)
 	if err != nil {
 		return err
 	}
@@ -123,15 +123,15 @@ func (c *Client) CancelPayment(ctx context.Context, vendorRefID string) error {
 	return nil
 }
 
-func (c *Client) RefundPayment(ctx context.Context, vendorRefID string, amount int64, reason string) error {
+func (c *Client) RefundPayment(ctx context.Context, req domain.VendorRefundRequest) error {
 	payload, err := sonic.Marshal(map[string]any{
-		"amount": amount,
-		"reason": reason,
+		"amount": req.Amount,
+		"reason": req.Reason,
 	})
 	if err != nil {
 		return err
 	}
-	status, _, err := c.do(ctx, http.MethodPost, "/v2/"+url.PathEscape(vendorRefID)+"/refund", payload)
+	status, _, err := c.do(ctx, http.MethodPost, "/v2/"+url.PathEscape(req.VendorRefID)+"/refund", payload)
 	if err != nil {
 		return err
 	}

@@ -31,6 +31,10 @@ info:
     SIG=$(printf 'POST:/v1/payments:%s:%s:%s' "$TS" "$NONCE" "$BH" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
     ```
 
+    ### Panduan integrasi
+    Alur lengkap, contoh kode (bash, Node.js, PHP), penanganan error, dan cara memeriksa callback ada di
+    `docs/merchant-integration.md` di repositori.
+
     ### Error
     Semua error merchant dan admin memakai bentuk `{"error": {"code", "message", "request_id"}}`.
     Simpan `request_id` untuk pelacakan di log.
@@ -71,6 +75,22 @@ components:
       type: apiKey
       in: header
       name: X-Signature
+  responses:
+    Unauthorized:
+      description: |
+        - `UNAUTHORIZED`: header kurang, API key salah, atau merchant tidak aktif
+        - `TIMESTAMP_EXPIRED`: selisih waktu lebih dari 300 detik
+        - `INVALID_SIGNATURE`: tanda tangan salah
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    IdempotencyConflict:
+      description: "`IDEMPOTENCY_CONFLICT`: key sudah dipakai untuk body atau endpoint lain"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
   parameters:
     AdminRole:
       name: X-Admin-Role
@@ -85,7 +105,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Kunci unik per operasi (maks 128 karakter). Request ulang dengan kunci dan body sama dikembalikan apa adanya.
+      description: Kunci unik per operasi (maks 128 karakter). Request ulang ke endpoint yang sama dengan kunci dan body sama mendapat jawaban yang sama. Kunci yang dipakai untuk endpoint atau body lain ditolak (422). Setelah jawaban 409 atau 5xx, kunci yang sama boleh dipakai lagi.
       schema:
         type: string
         maxLength: 128
@@ -111,10 +131,14 @@ components:
       properties:
         order_id:
           type: string
+          maxLength: 64
+          description: Nomor pesanan Anda. Tidak dicek keunikannya; yang mencegah pembayaran ganda adalah `Idempotency-Key`.
           example: ord_20261204_001
         amount:
           type: integer
           format: int64
+          minimum: 1
+          description: Nominal dalam rupiah, tanpa desimal.
           example: 150000
         currency:
           type: string
@@ -122,10 +146,19 @@ components:
           example: IDR
         channel:
           type: string
+          maxLength: 32
+          description: Kode metode pembayaran. Channel yang tidak tersedia ditolak dengan 400.
           example: VA_BCA
+        callback_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Tujuan callback untuk pembayaran ini. Wajib https, bukan localhost atau IP privat. Kosong = URL default merchant.
+          example: https://toko.example/callback/pembayaran
         preferred_vendor:
           type: string
-          enum: [XENDIT, DOKU, MIDTRANS, MANJO]
+          enum: [XENDIT, DOKU, DOKU_QRIS, MIDTRANS, MANJO]
+          description: Vendor yang dicoba lebih dulu, jika tersedia di channel itu. Biasanya tidak perlu diisi.
           example: XENDIT
         customer:
           type: object
@@ -148,6 +181,9 @@ components:
         order_id:
           type: string
           example: ord_20261204_001
+        idempotency_key:
+          type: string
+          example: bayar-ord_20261204_001-1
         vendor_code:
           type: string
           example: XENDIT
@@ -173,14 +209,195 @@ components:
           type: string
           example: IDR
         status:
+          $ref: "#/components/schemas/PaymentStatus"
+        payment_method:
           type: string
-          enum: [PENDING, PENDING_AMBIGUOUS, SUCCESS, FAILED, EXPIRED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED]
+          description: |
+            Menentukan apa yang ditampilkan ke pelanggan:
+            - `QRIS`: gambar QR dari `payment_code`
+            - `VIRTUAL_ACCOUNT` atau diawali `VIRTUAL_ACCOUNT_`: nomor VA di `payment_code`
+            - `CHECKOUT_LINK`: arahkan ke `payment_url`
+          example: VIRTUAL_ACCOUNT
         payment_code:
           type: string
+          description: String QR atau nomor VA. Tidak pernah berisi tautan.
           example: "880812345678"
+        payment_url:
+          type: string
+          description: Halaman pembayaran, hanya ada jika vendor memberikannya.
+        callback_url:
+          type: string
+          example: https://toko.example/callback/pembayaran
+        expires_at:
+          type: string
+          format: date-time
+          description: Batas waktu bayar.
+        paid_at:
+          type: string
+          format: date-time
+          description: Hanya ada setelah lunas.
         created_at:
           type: string
           format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaymentStatus:
+      type: string
+      description: |
+        - `PENDING`: menunggu pelanggan membayar
+        - `PENDING_AMBIGUOUS`: vendor belum memberi jawaban pasti, tidak ada instruksi bayar
+        - `SUCCESS`: sudah dibayar
+        - `FAILED`, `EXPIRED`, `CANCELLED`, `REFUNDED`: final
+        - `PARTIALLY_REFUNDED`: sebagian dana dikembalikan
+      enum: [PENDING, PENDING_AMBIGUOUS, SUCCESS, FAILED, EXPIRED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED]
+    PaymentList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+        next_cursor:
+          type: string
+          description: Isi ke parameter `cursor` untuk halaman berikutnya. Kosong di halaman terakhir.
+    PaymentCallback:
+      type: object
+      properties:
+        callback_id:
+          type: string
+          format: uuid
+          description: Sama di setiap pengiriman ulang otomatis. Pakai untuk mengabaikan duplikat.
+        type:
+          type: string
+          enum: [PAYMENT]
+        trigger:
+          type: string
+          enum: [AUTO, MANUAL]
+          description: MANUAL jika dikirim ulang oleh operator, dengan callback_id baru.
+        event_time:
+          type: string
+          format: date-time
+        data:
+          $ref: "#/components/schemas/PaymentCallbackData"
+    PaymentCallbackData:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+        status:
+          type: string
+          enum: [SUCCESS, FAILED, EXPIRED, CANCELLED, PARTIALLY_REFUNDED, REFUNDED]
+        amount:
+          type: integer
+          format: int64
+        fee_amount:
+          type: integer
+          format: int64
+        refunded_amount:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        channel:
+          type: string
+        payment_method:
+          type: string
+        paid_at:
+          type: string
+          format: date-time
+    SettlementCallback:
+      type: object
+      description: Callback pencairan dana. Amplopnya sama dengan PaymentCallback, isi `data` berbeda.
+      properties:
+        callback_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [SETTLEMENT, DISBURSE]
+        trigger:
+          type: string
+          enum: [AUTO, MANUAL]
+        event_time:
+          type: string
+          format: date-time
+        data:
+          $ref: "#/components/schemas/SettlementCallbackData"
+    SettlementCallbackData:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        period_date:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [SUCCESS, FAILED]
+        gross_amount:
+          type: integer
+          format: int64
+        fee_amount:
+          type: integer
+          format: int64
+        net_amount:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        destination_bank_code:
+          type: string
+    MonthlyReportRow:
+      type: object
+      properties:
+        merchant_id:
+          type: string
+        vendor_code:
+          type: string
+          example: XENDIT
+        periode_bulan:
+          type: string
+          format: date
+          description: Tanggal pertama bulan laporan.
+          example: "2026-12-01"
+        total_transaksi:
+          type: integer
+          description: Semua transaksi, apa pun statusnya.
+        transaksi_sukses:
+          type: integer
+          description: Transaksi yang statusnya SUCCESS saat ini. Yang sudah di-refund tidak dihitung.
+        total_gmv_sukses:
+          type: integer
+          format: int64
+        total_pendapatan_fee:
+          type: integer
+          format: int64
+          description: Total biaya transaksi SUCCESS.
+        success_rate_persen:
+          type: number
+          example: 92.5
+    QuarterlyReportRow:
+      type: object
+      properties:
+        merchant_id:
+          type: string
+        tahun:
+          type: integer
+        kuartal:
+          type: integer
+        total_sukses:
+          type: integer
+        gmv_kuartalan:
+          type: integer
+          format: int64
+        fee_kuartalan:
+          type: integer
+          format: int64
     RefundRequest:
       type: object
       required: [amount]
@@ -188,6 +405,8 @@ components:
         amount:
           type: integer
           format: int64
+          minimum: 1
+          description: Tidak melebihi sisa yang belum di-refund.
           example: 50000
         reason:
           type: string
@@ -331,31 +550,75 @@ paths:
                 email: budi@example.com
       responses:
         "202":
-          description: Payment created
+          description: |
+            Pembayaran dibuat. Jika `status` adalah `PENDING_AMBIGUOUS`, tidak ada instruksi bayar:
+            buat pembayaran baru dengan `Idempotency-Key` baru.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Transaction"
         "400":
-          description: Validation error
+          description: "`VALIDATION_ERROR`: isi request salah, channel tidak tersedia, atau vendor menolak. Perbaiki lalu kirim dengan `Idempotency-Key` baru."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/Unauthorized"
         "409":
-          description: Replay detected or idempotency in progress
+          description: |
+            - `REPLAY_DETECTED`: `X-Nonce` sudah pernah dipakai
+            - `IDEMPOTENCY_IN_PROGRESS`: request dengan key ini masih diproses
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: Idempotency conflict (different payload)
+          $ref: "#/components/responses/IdempotencyConflict"
+        "503":
+          description: "`VENDOR_UNAVAILABLE`: tidak ada vendor yang bisa melayani. Ulangi dengan key yang sama."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      callbacks:
+        statusPembayaran:
+          "{$request.body#/callback_url}":
+            post:
+              summary: Pemberitahuan status ke server merchant
+              description: |
+                Dikirim saat status menjadi SUCCESS, FAILED, EXPIRED, CANCELLED, PARTIALLY_REFUNDED, atau REFUNDED.
+                Jawab 2xx dalam 10 detik; redirect dianggap gagal. Percobaan ulang setelah 1 menit, 10 menit,
+                1 jam, 6 jam, dan 18 jam. Pencairan dana memakai skema `SettlementCallback`.
+              parameters:
+                - name: X-Callback-Id
+                  in: header
+                  required: true
+                  schema:
+                    type: string
+                - name: X-Callback-Timestamp
+                  in: header
+                  required: true
+                  description: Unix epoch detik. Tolak jika selisihnya lebih dari 5 menit.
+                  schema:
+                    type: string
+                - name: X-Callback-Signature
+                  in: header
+                  required: true
+                  description: "Hex `HMAC-SHA256(callback secret, X-Callback-Timestamp + \".\" + body mentah)`. Callback secret berbeda dari HMAC secret."
+                  schema:
+                    type: string
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      oneOf:
+                        - $ref: "#/components/schemas/PaymentCallback"
+                        - $ref: "#/components/schemas/SettlementCallback"
+              responses:
+                "200":
+                  description: Callback diterima
     get:
       tags: [Payments]
       summary: List merchant transactions (keyset pagination)
@@ -368,21 +631,35 @@ paths:
         - name: status
           in: query
           schema:
-            type: string
+            $ref: "#/components/schemas/PaymentStatus"
         - name: cursor
           in: query
+          description: Nilai `next_cursor` dari halaman sebelumnya.
           schema:
             type: string
         - name: limit
           in: query
+          description: Nilai di luar 1-100 dianggap 50.
           schema:
             type: integer
+            minimum: 1
+            maximum: 100
             default: 50
       responses:
         "200":
-          description: Paginated list of transactions
+          description: Daftar pembayaran, terbaru lebih dulu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentList"
+        "400":
+          description: "`VALIDATION_ERROR`: cursor tidak valid"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
 
   /v1/payments/{id}:
     get:
@@ -408,9 +685,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/Transaction"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
+        "400":
+          description: "`VALIDATION_ERROR`: id bukan UUID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Not found
+          description: "`NOT_FOUND`: tidak ada, atau milik merchant lain"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /v1/payments/{id}/cancel:
     post:
@@ -431,11 +718,35 @@ paths:
         - $ref: "#/components/parameters/IdempotencyKey"
       responses:
         "200":
-          description: Payment cancelled
+          description: Pembayaran berstatus CANCELLED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "400":
+          description: "`VALIDATION_ERROR`: vendor menolak atau tidak mendukung pembatalan"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`NOT_FOUND`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
         "409":
-          description: Invalid state transition
+          description: "`INVALID_STATE_TRANSITION`: pembayaran tidak lagi PENDING. Juga `REPLAY_DETECTED` dan `IDEMPOTENCY_IN_PROGRESS`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "503":
+          description: Vendor unavailable, the payment was not cancelled (`VENDOR_UNAVAILABLE`)
           content:
             application/json:
               schema:
@@ -466,11 +777,41 @@ paths:
               $ref: "#/components/schemas/RefundRequest"
       responses:
         "200":
-          description: Refund processed
+          description: Refund berhasil. `refunded_amount` dan `status` sudah yang terbaru.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "400":
+          description: "`VALIDATION_ERROR`: nominal salah atau melebihi sisa, atau vendor menolak"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`NOT_FOUND`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
         "409":
-          description: Refund not allowed in current state or amount exceeds refundable balance
+          description: |
+            - `REFUND_IN_PROGRESS`: another refund of this payment is being processed
+            - `REFUND_UNRESOLVED`: an earlier refund has no confirmed outcome yet
+            - `INVALID_STATE_TRANSITION`: the payment is not paid, or is already fully refunded
+            - `REPLAY_DETECTED`, `IDEMPOTENCY_IN_PROGRESS`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "503":
+          description: >-
+            `REFUND_OUTCOME_UNKNOWN`: the vendor did not confirm the refund, which may have gone
+            through. Retry with the same amount and `Idempotency-Key`.
           content:
             application/json:
               schema:
@@ -498,9 +839,24 @@ paths:
             example: 12
       responses:
         "200":
-          description: Monthly report rows
+          description: Baris laporan. Periode dihitung dalam WIB menurut waktu transaksi dibuat.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MonthlyReportRow"
+        "400":
+          description: "`VALIDATION_ERROR`: periode tidak valid"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
 
   /v1/reports/quarterly:
     get:
@@ -526,9 +882,24 @@ paths:
             example: 4
       responses:
         "200":
-          description: Quarterly report rows
+          description: Baris laporan. Periode dihitung dalam WIB menurut waktu transaksi dibuat.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QuarterlyReportRow"
+        "400":
+          description: "`VALIDATION_ERROR`: periode tidak valid"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Unauthorized / invalid HMAC signature
+          $ref: "#/components/responses/Unauthorized"
 
   /v1/xendit/webhook:
     post:

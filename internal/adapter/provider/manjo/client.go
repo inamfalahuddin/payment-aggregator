@@ -188,7 +188,7 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("manjo access token: %w", err)
 	}
 	if status != http.StatusOK || parsed.ResponseCode != successCode || parsed.AccessToken == "" {
-		return "", fmt.Errorf("%w: manjo access token rejected (%d %s): %s", domain.ErrValidation, status, parsed.ResponseCode, parsed.ResponseMessage)
+		return "", fmt.Errorf("%w: manjo access token rejected (%d %s): %s", vendor.RejectionError(status), status, parsed.ResponseCode, parsed.ResponseMessage)
 	}
 
 	ttl := tokenDefaultTTL
@@ -238,34 +238,35 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		return domain.VendorCreateResponse{}, fmt.Errorf("manjo qr generate: %w", err)
 	}
 	if status != http.StatusOK || parsed.ReferenceNo == "" || parsed.QRContent == "" {
-		return domain.VendorCreateResponse{}, fmt.Errorf("%w: manjo qr generate (%d %s): %s", domain.ErrValidation, status, parsed.ResponseCode, parsed.ResponseMessage)
+		return domain.VendorCreateResponse{}, fmt.Errorf("%w: manjo qr generate (%d %s): %s", vendor.RejectionError(status), status, parsed.ResponseCode, parsed.ResponseMessage)
 	}
 	return domain.VendorCreateResponse{
-		VendorRefID: parsed.ReferenceNo,
-		Status:      domain.StatusPending,
-		PaymentCode: parsed.QRContent,
-		ExpiresAt:   time.Now().Add(qrisTTL).Unix(),
+		VendorRefID:   parsed.ReferenceNo,
+		Status:        domain.StatusPending,
+		PaymentCode:   parsed.QRContent,
+		PaymentMethod: "QRIS",
+		ExpiresAt:     time.Now().Add(qrisTTL).Unix(),
 	}, nil
 }
 
 // GetPaymentStatus is not wired yet: the SNAP QR inquiry needs a service code
 // that is not in the reference code, so the caller gets an explicit error.
-func (c *Client) GetPaymentStatus(_ context.Context, _ string) (domain.TransactionStatus, error) {
+func (c *Client) GetPaymentStatus(_ context.Context, _ domain.VendorPaymentRef) (domain.TransactionStatus, error) {
 	return "", errors.New("manjo status inquiry not implemented")
 }
 
 // CancelPayment is not supported by Manjo's QR flow in the reference code.
-func (c *Client) CancelPayment(_ context.Context, _ string) error {
+func (c *Client) CancelPayment(_ context.Context, _ domain.VendorPaymentRef) error {
 	return fmt.Errorf("%w: manjo QR cancel is not supported", domain.ErrValidation)
 }
 
-func (c *Client) RefundPayment(ctx context.Context, vendorRefID string, amount int64, reason string) error {
+func (c *Client) RefundPayment(ctx context.Context, req domain.VendorRefundRequest) error {
 	body, err := json.Marshal(refundRequest{
 		MerchantID:          c.merchantID,
-		OriginalReferenceNo: vendorRefID,
-		PartnerRefundNo:     uuid.NewString(),
-		RefundAmount:        amountObj(amount, "IDR"),
-		Reason:              reason,
+		OriginalReferenceNo: req.VendorRefID,
+		PartnerRefundNo:     req.RefundNo,
+		RefundAmount:        amountObj(req.Amount, "IDR"),
+		Reason:              req.Reason,
 	})
 	if err != nil {
 		return err

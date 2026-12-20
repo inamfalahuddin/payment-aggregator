@@ -1,0 +1,42 @@
+# Runs the aggregator against a local DOKU QRIS mock instead of DOKU's sandbox.
+# Start with: make up-mock
+x-doku-mock-env: &doku-mock-env
+  VENDORS_ENABLED: doku_qris
+  VENDORS_DEFAULT: doku_qris
+  DOKU_QRIS_BASE_URL: http://mock-doku:8090
+  DOKU_QRIS_CLIENT_ID: MOCK-CLIENT
+  DOKU_QRIS_CLIENT_SECRET: mock-secret
+  DOKU_QRIS_MERCHANT_ID: MOCK-MERCHANT
+  DOKU_QRIS_TERMINAL_ID: TERM1
+  DOKU_QRIS_POSTAL_CODE: "12345"
+
+services:
+  mock-doku:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: mock-doku
+    environment:
+      MOCK_DOKU_ADDR: ":8090"
+      MOCK_DOKU_PUBLIC_KEY_PATH: /keys/doku_qris_public.pem
+    volumes:
+      - ./.mock/doku:/keys:ro
+    ports:
+      # Localhost only: the /__mock endpoints have no authentication.
+      - "127.0.0.1:${MOCK_DOKU_HOST_PORT:-8090}:8090"
+
+  api:
+    environment: *doku-mock-env
+    volumes:
+      - ./.mock/doku:/etc/payment-aggregator/secrets:ro
+    depends_on:
+      mock-doku:
+        condition: service_started
+
+  worker:
+    environment: *doku-mock-env
+    volumes:
+      - ./.mock/doku:/etc/payment-aggregator/secrets:ro
+    depends_on:
+      mock-doku:
+        condition: service_started

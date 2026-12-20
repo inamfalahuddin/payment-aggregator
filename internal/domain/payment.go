@@ -32,6 +32,9 @@ var (
 	ErrIdempotencyConflict    = errors.New("idempotency key reused with different payload")
 	ErrIdempotencyInProgress  = errors.New("request with same idempotency key is in progress")
 	ErrNoCallbackURL          = errors.New("transaction has no callback url")
+	ErrRefundInProgress       = errors.New("a refund for this transaction is already being processed")
+	ErrRefundUnresolved       = errors.New("an earlier refund for this transaction has no confirmed outcome yet")
+	ErrRefundOutcomeUnknown   = errors.New("the vendor did not confirm the refund")
 	ErrNotifyInProgress       = errors.New("a callback for this transaction is already being sent")
 )
 
@@ -42,6 +45,8 @@ type Transaction struct {
 	IdempotencyKey string            `json:"idempotency_key"`
 	VendorCode     string            `json:"vendor_code"`
 	VendorRefID    string            `json:"vendor_ref_id,omitempty"`
+	// VendorReferenceNo is the vendor's own number (see VendorCreateResponse.ReferenceNo).
+	VendorReferenceNo string `json:"-"`
 	Channel        string            `json:"channel"`
 	Amount         int64             `json:"amount"`
 	FeeAmount      int64             `json:"fee_amount"`
@@ -60,6 +65,11 @@ type Transaction struct {
 	PaidAt     *time.Time `json:"paid_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// VendorRef is how the vendor knows this payment.
+func (t *Transaction) VendorRef() VendorPaymentRef {
+	return VendorPaymentRef{VendorRefID: t.VendorRefID, ReferenceNo: t.VendorReferenceNo}
 }
 
 type Merchant struct {

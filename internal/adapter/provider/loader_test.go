@@ -16,11 +16,11 @@ func (f fakeVendor) Code() string { return f.code }
 func (f fakeVendor) CreatePayment(context.Context, domain.VendorCreateRequest) (domain.VendorCreateResponse, error) {
 	return domain.VendorCreateResponse{}, nil
 }
-func (f fakeVendor) GetPaymentStatus(context.Context, string) (domain.TransactionStatus, error) {
+func (f fakeVendor) GetPaymentStatus(context.Context, domain.VendorPaymentRef) (domain.TransactionStatus, error) {
 	return "", nil
 }
-func (f fakeVendor) CancelPayment(context.Context, string) error { return nil }
-func (f fakeVendor) RefundPayment(context.Context, string, int64, string) error {
+func (f fakeVendor) CancelPayment(context.Context, domain.VendorPaymentRef) error { return nil }
+func (f fakeVendor) RefundPayment(context.Context, domain.VendorRefundRequest) error {
 	return nil
 }
 func (f fakeVendor) VerifyWebhook(map[string]string, []byte) error { return nil }

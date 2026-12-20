@@ -17,6 +17,8 @@ import (
 	vendor "payment-aggregator/internal/adapter/provider"
 	"payment-aggregator/internal/domain"
 	"payment-aggregator/internal/resilience"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -24,6 +26,7 @@ const (
 	pathQRGenerate   = "/snap-adapter/b2b/v1.0/qr/qr-mpm-generate"
 	pathQRQuery      = "/snap-adapter/b2b/v1.0/qr/qr-mpm-query"
 	pathQRRefund     = "/snap-adapter/b2b/v1.0/qr/qr-mpm-refund"
+	pathQRExpire     = "/snap-adapter/b2b/v1.0/qr/qr-expire"
 	serviceCodeQuery = "47" // fixed by DOKU for the QRIS query
 
 	// tokenSafetyMargin renews the B2B token a minute before it expires.
@@ -176,9 +179,29 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, heade
 	return resp.StatusCode, respBody, nil
 }
 
-// signedPost sends a QRIS request with a Bearer token and X-SIGNATURE. extID is
-// X-EXTERNAL-ID. It must stay the same across retries of one transaction.
+// signedPost sends a QRIS request. If DOKU rejects the access token, it fetches a
+// new one and repeats the call once: a call refused for its token was not processed.
 func (c *Client) signedPost(ctx context.Context, path, extID string, payload any) ([]byte, error) {
+	respBody, err := c.signedPostOnce(ctx, path, extID, payload)
+	if err != nil {
+		return nil, err
+	}
+	var parsed snapResponse
+	if json.Unmarshal(respBody, &parsed) == nil && tokenRejected(parsed.ResponseCode) {
+		c.resetToken()
+		return c.signedPostOnce(ctx, path, extID, payload)
+	}
+	return respBody, nil
+}
+
+// tokenRejected reports DOKU's "Access Token Invalid (B2B)", 401XX01.
+func tokenRejected(code string) bool {
+	return len(code) == 7 && strings.HasPrefix(code, "401") && strings.HasSuffix(code, "01")
+}
+
+// signedPostOnce sends one request with a Bearer token and X-SIGNATURE. extID is
+// X-EXTERNAL-ID. It must stay the same across retries of one transaction.
+func (c *Client) signedPostOnce(ctx context.Context, path, extID string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -254,7 +277,7 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 	// Derived from the transaction id, so retries of the same payment reuse it.
 	respBody, err := c.signedPost(ctx, pathQRGenerate, externalID(req.TransactionID), payload)
 	if err != nil {
-		return domain.VendorCreateResponse{}, err
+		return failedCreate(req, err)
 	}
 	var parsed struct {
 		snapResponse
@@ -266,17 +289,27 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		return domain.VendorCreateResponse{}, fmt.Errorf("doku qris generate response: %w", err)
 	}
 	if err := c.checkResponse(parsed.ResponseCode, parsed.ResponseMessage); err != nil {
-		return domain.VendorCreateResponse{}, err
+		return failedCreate(req, err)
 	}
 	return domain.VendorCreateResponse{
 		// vendor_ref_id stores the partnerReferenceNo (our transaction id). It
 		// is the one reference every later call can use, and DOKU accepts it.
-		VendorRefID: req.TransactionID,
-		Status:      domain.StatusPending,
+		VendorRefID:   req.TransactionID,
+		ReferenceNo:   parsed.ReferenceNo,
+		Status:        domain.StatusPending,
 		PaymentCode:   parsed.QRContent,
 		PaymentMethod: "QRIS",
 		ExpiresAt:     c.now().Add(24 * time.Hour).Unix(),
 	}, nil
+}
+
+// failedCreate keeps our reference when the outcome is unknown (timeout, 5xx,
+// conflict). DOKU may hold the payment, and reconciliation looks it up by this value.
+func failedCreate(req domain.VendorCreateRequest, err error) (domain.VendorCreateResponse, error) {
+	if resilience.IsTransient(err) {
+		return domain.VendorCreateResponse{VendorRefID: req.TransactionID}, err
+	}
+	return domain.VendorCreateResponse{}, err
 }
 
 // mapQRStatus maps latestTransactionStatus from the QRIS query to our status.
@@ -296,56 +329,126 @@ func mapQRStatus(code string) domain.TransactionStatus {
 	}
 }
 
-func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (domain.TransactionStatus, error) {
+func (c *Client) GetPaymentStatus(ctx context.Context, ref domain.VendorPaymentRef) (domain.TransactionStatus, error) {
+	res, err := c.query(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return mapQRStatus(res.LatestTransactionStatus), nil
+}
+
+type queryResult struct {
+	snapResponse
+	LatestTransactionStatus string `json:"latestTransactionStatus"`
+	AdditionalInfo          struct {
+		ApprovalCode string `json:"approvalCode"`
+	} `json:"additionalInfo"`
+}
+
+// query reads a payment. DOKU requires originalReferenceNo, but we do not have it when the
+// generate call timed out. The field is then left out, and DOKU may refuse the query.
+func (c *Client) query(ctx context.Context, ref domain.VendorPaymentRef) (queryResult, error) {
 	payload := map[string]string{
-		"originalPartnerReferenceNo": vendorRefID,
+		"originalPartnerReferenceNo": ref.VendorRefID,
 		"serviceCode":                serviceCodeQuery,
 		"merchantId":                 c.merchantID,
 	}
-	respBody, err := c.signedPost(ctx, pathQRQuery, externalID(pathQRQuery+"|"+vendorRefID+"|"+strconv.FormatInt(c.now().UnixNano(), 10)), payload)
-	if err != nil {
-		return "", err
+	if ref.ReferenceNo != "" {
+		payload["originalReferenceNo"] = ref.ReferenceNo
 	}
-	var parsed struct {
-		snapResponse
-		LatestTransactionStatus string `json:"latestTransactionStatus"`
+	var res queryResult
+	if err := c.call(ctx, pathQRQuery, ref.VendorRefID, payload, &res); err != nil {
+		return res, err
 	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", fmt.Errorf("doku qris query response: %w", err)
+	if strings.HasPrefix(res.ResponseCode, "404") && strings.HasSuffix(res.ResponseCode, "01") {
+		return res, fmt.Errorf("%w: doku qris %s %s", domain.ErrNotFound, res.ResponseCode, res.ResponseMessage)
 	}
-	if err := c.checkResponse(parsed.ResponseCode, parsed.ResponseMessage); err != nil {
-		return "", err
-	}
-	return mapQRStatus(parsed.LatestTransactionStatus), nil
+	return res, c.checkResponse(res.ResponseCode, res.ResponseMessage)
 }
 
-// CancelPayment is not implemented. DOKU's QR expire endpoint needs the DOKU
-// referenceNo as well as our reference, and this module stores only ours.
-func (c *Client) CancelPayment(_ context.Context, _ string) error {
-	return fmt.Errorf("%w: doku qris cancel is not implemented yet", domain.ErrValidation)
-}
-
-func (c *Client) RefundPayment(ctx context.Context, vendorRefID string, amount64 int64, reason string) error {
-	if len(reason) > 256 {
-		reason = reason[:256]
-	}
-	payload := map[string]any{
-		"originalPartnerReferenceNo": vendorRefID,
-		"merchantId":                 c.merchantID,
-		"refundAmount":               formatAmount(amount64, "IDR"),
-		"reason":                     reason,
-	}
-	refundRef := newRefundRef(vendorRefID, c.now())
-	payload["partnerRefundNo"] = refundRef
-	respBody, err := c.signedPost(ctx, pathQRRefund, refundRef, payload)
+// call posts payload with a new X-EXTERNAL-ID and decodes the answer into out.
+func (c *Client) call(ctx context.Context, path, seed string, payload, out any) error {
+	extID := externalID(path + "|" + seed + "|" + uuid.NewString())
+	respBody, err := c.signedPost(ctx, path, extID, payload)
 	if err != nil {
 		return err
 	}
-	var parsed snapResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return fmt.Errorf("doku qris refund response: %w", err)
+	if err := json.Unmarshal(respBody, out); err != nil {
+		// DOKU received the request, so what it did with it is unknown.
+		return &resilience.TransientError{Err: fmt.Errorf("doku qris response: %w", err)}
 	}
-	return c.checkResponse(parsed.ResponseCode, parsed.ResponseMessage)
+	return nil
+}
+
+// CancelPayment expires the QR, so it can no longer be paid.
+func (c *Client) CancelPayment(ctx context.Context, ref domain.VendorPaymentRef) error {
+	var res snapResponse
+	if err := c.call(ctx, pathQRExpire, ref.VendorRefID, map[string]string{
+		"partnerReferenceNo": ref.VendorRefID,
+		"referenceNo":        ref.ReferenceNo,
+		"merchantId":         c.merchantID,
+	}, &res); err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(res.ResponseCode, "400") && strings.HasSuffix(res.ResponseCode, "00"):
+		return nil // "QR is Expired": it can no longer be paid either way
+	case strings.HasPrefix(res.ResponseCode, "403"):
+		return fmt.Errorf("%w: doku qris %s %s", domain.ErrInvalidStateTransition, res.ResponseCode, res.ResponseMessage)
+	}
+	return c.checkResponse(res.ResponseCode, res.ResponseMessage)
+}
+
+// SupportsChannel implements domain.ChannelChecker. Operators may still route channels with
+// other codes here through the channel configuration.
+func (c *Client) SupportsChannel(code string) bool { return strings.EqualFold(code, "QRIS") }
+
+// RefundRetrySafe: DOKU identifies a refund by partnerRefundNo.
+func (c *Client) RefundRetrySafe() bool { return true }
+
+// RefundPayment looks the payment up first. DOKU requires its approvalCode, and the lookup
+// also shows whether an earlier try of this refund went through.
+func (c *Client) RefundPayment(ctx context.Context, req domain.VendorRefundRequest) error {
+	payment, err := c.query(ctx, req.VendorPaymentRef)
+	if err != nil {
+		return unresolvedIf(req.Resumed, err)
+	}
+	// Only one refund is undecided at a time, so a refunded payment without earlier
+	// refunds means this one was processed.
+	maybeDone := req.Resumed && mapQRStatus(payment.LatestTransactionStatus) == domain.StatusRefunded
+	if maybeDone && req.AlreadyRefunded == 0 {
+		return nil
+	}
+
+	reason := []rune(req.Reason)
+	if len(reason) > 256 {
+		reason = reason[:256]
+	}
+	var res snapResponse
+	if err := c.call(ctx, pathQRRefund, req.RefundNo, map[string]any{
+		"originalPartnerReferenceNo": req.VendorRefID,
+		"originalReferenceNo":        req.ReferenceNo,
+		"partnerRefundNo":            externalID(req.RefundNo), // digits only, within DOKU's length limit
+		"merchantId":                 c.merchantID,
+		"refundAmount":               formatAmount(req.Amount, "IDR"),
+		"reason":                     string(reason),
+		"additionalInfo":             map[string]string{"approvalCode": payment.AdditionalInfo.ApprovalCode},
+	}, &res); err != nil {
+		return err
+	}
+	if maybeDone && strings.HasPrefix(res.ResponseCode, "409") {
+		return nil // DOKU already has this partnerRefundNo
+	}
+	return unresolvedIf(maybeDone, c.checkResponse(res.ResponseCode, res.ResponseMessage))
+}
+
+// unresolvedIf turns a definite error into an unknown outcome when an earlier try of the
+// same refund may have gone through.
+func unresolvedIf(maybeDone bool, err error) error {
+	if err == nil || !maybeDone || resilience.IsTransient(err) {
+		return err
+	}
+	return &resilience.TransientError{Err: err}
 }
 
 // VerifyWebhook and ParseWebhook are not implemented: the QRIS payment

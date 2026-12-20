@@ -34,6 +34,14 @@ type fakeExec struct {
 	def        string
 	errs       map[string]error
 	calls      []string
+	supports   *bool
+}
+
+func (f *fakeExec) SupportsChannel(string, string) (supported, known bool) {
+	if f.supports == nil {
+		return false, false
+	}
+	return *f.supports, true
 }
 
 func (f *fakeExec) Resolve(string) string { return f.def }
@@ -289,4 +297,35 @@ func sampleValue(m *dto.Metric) float64 {
 		return m.GetGauge().GetValue()
 	}
 	return 0
+}
+
+func TestDispatch_UnknownChannel(t *testing.T) {
+	yes, no := true, false
+	disabled := domain.Channel{Code: "VA_BCA"}
+	cases := []struct {
+		name     string
+		channels []domain.Channel
+		supports *bool // what the default vendor says; nil when it does not say
+		rejected bool
+	}{
+		{"vendor does not support it", nil, &no, true},
+		{"vendor does not support it, disabled row", []domain.Channel{disabled}, &no, true},
+		{"vendor supports it", []domain.Channel{qrisChannel()}, &yes, false},
+		{"vendor does not say, others are configured", []domain.Channel{qrisChannel()}, nil, true},
+		{"vendor does not say, disabled row", []domain.Channel{disabled}, nil, false},
+		{"vendor does not say, nothing configured", nil, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := &fakeExec{registered: allRegistered("A", "B"), def: "A", supports: tc.supports}
+			r := NewRouter(&fakeStore{channels: tc.channels}, exec, NewHealth(3, time.Minute, nil), nil, time.Minute)
+			_, err := r.Dispatch(context.Background(), domain.VendorCreateRequest{Channel: "VA_BCA"}, "")
+			if tc.rejected && (!errors.Is(err, domain.ErrValidation) || len(exec.calls) != 0) {
+				t.Errorf("err = %v, calls = %v; want ErrValidation and no call", err, exec.calls)
+			}
+			if !tc.rejected && (err != nil || len(exec.calls) != 1) {
+				t.Errorf("err = %v, calls = %v; want one call", err, exec.calls)
+			}
+		})
+	}
 }

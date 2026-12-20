@@ -80,7 +80,7 @@ func TestOneTransaction_DOKUQRIS(t *testing.T) {
 	}
 
 	// Once the customer pays, the status query reports success.
-	status, err := c.GetPaymentStatus(ctx, created.VendorRefID)
+	status, err := c.GetPaymentStatus(ctx, domain.VendorPaymentRef{VendorRefID: created.VendorRefID})
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ type Store interface {
 type VendorExecutor interface {
 	Resolve(preferred string) string
 	IsRegistered(code string) bool
+	SupportsChannel(vendor, channel string) (supported, known bool)
 	ExecuteCreatePayment(ctx context.Context, code string, req domain.VendorCreateRequest) (domain.VendorCreateResponse, error)
 }
 
@@ -36,6 +38,7 @@ type Router struct {
 	loadMu   sync.Mutex // serializes reloads
 	mu       sync.RWMutex
 	routes   map[string][]string // channel code -> enabled, registered vendors by priority
+	codes    map[string]bool     // every configured channel code, also disabled ones
 	loadedAt time.Time
 	loaded   bool
 	stale    bool
@@ -69,17 +72,24 @@ func (r *Router) Invalidate() {
 
 // Candidates returns the vendors to try for a channel, in order. The merchant's
 // preferred vendor goes first when it is one of the channel's vendors. A channel
-// with no enabled configuration falls back to the registry default, which is the
-// behaviour before channel routing existed.
+// with no enabled configuration falls back to the registry default, if that vendor
+// serves it. No candidates means the channel is unknown.
 func (r *Router) Candidates(ctx context.Context, channelCode, preferred string) []string {
 	r.refreshIfNeeded(ctx)
 
 	code := strings.ToUpper(strings.TrimSpace(channelCode))
 	r.mu.RLock()
 	configured := r.routes[code]
+	// Without any configuration we cannot tell which channels are meant to exist.
+	listed := len(r.codes) == 0 || r.codes[code]
 	r.mu.RUnlock()
 	if len(configured) == 0 {
-		return []string{r.exec.Resolve(preferred)}
+		vendor := r.exec.Resolve(preferred)
+		supported, known := r.exec.SupportsChannel(vendor, code)
+		if known && !supported || !known && !listed {
+			return nil
+		}
+		return []string{vendor}
 	}
 
 	pref := strings.ToUpper(strings.TrimSpace(preferred))
@@ -97,6 +107,9 @@ func (r *Router) Candidates(ctx context.Context, channelCode, preferred string) 
 // Dispatch creates a payment on the channel's vendors with failover.
 func (r *Router) Dispatch(ctx context.Context, req domain.VendorCreateRequest, preferred string) (Outcome, error) {
 	candidates := r.Candidates(ctx, req.Channel, preferred)
+	if len(candidates) == 0 {
+		return Outcome{}, fmt.Errorf("%w: channel %q is not available", domain.ErrValidation, req.Channel)
+	}
 	outcome, err := Dispatch(ctx, candidates, r.health, func(ctx context.Context, vendor string) (domain.VendorCreateResponse, error) {
 		return r.exec.ExecuteCreatePayment(ctx, vendor, req)
 	})
@@ -154,8 +167,13 @@ func (r *Router) refreshIfNeeded(ctx context.Context) {
 		return
 	}
 	routes := buildRoutes(channels, r.exec.IsRegistered)
+	codes := make(map[string]bool, len(channels))
+	for _, ch := range channels {
+		codes[strings.ToUpper(ch.Code)] = true
+	}
 	r.mu.Lock()
 	r.routes = routes
+	r.codes = codes
 	r.loadedAt = r.now()
 	r.loaded = true
 	r.stale = false

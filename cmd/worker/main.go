@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -59,26 +60,46 @@ func main() {
 	paymentRepo := postgres.NewPaymentRepository(pools.Primary, pools.Replica)
 	reconcileSvc := service.NewReconciliationService(paymentRepo, registry, log)
 
+	refundSvc := service.NewRefundService(paymentRepo, registry, log)
+
 	// Automatic merchant callbacks, queued by database triggers and sent here.
-	_ = security.NewSSRFSafeClient(cfg.VendorHTTPTimeout, cfg.AppEnv == "development")
+	callbackClient := security.NewSSRFSafeClientNoRedirect(cfg.CallbackTimeout, cfg.AppEnv == "development")
+	callbacks := service.NewCallbackDispatcher(postgres.NewMerchantCallbackRepository(pools.Primary),
+		service.NewCallbackSender(callbackClient, cfg.AESMasterKey), cfg.CallbackBatchSize, cfg.CallbackLease, log)
 
-	outboxTicker := time.NewTicker(200 * time.Millisecond)
-	reconcileTicker := time.NewTicker(30 * time.Second)
-	defer outboxTicker.Stop()
-	defer reconcileTicker.Stop()
-
+	// Each job has its own loop, so a slow vendor or merchant does not hold up the others.
 	log.Info().Msg("worker started")
-	for {
-		select {
-		case <-ctx.Done():
-			log.Info().Msg("worker shutting down")
-			return
-		case <-outboxTicker.C:
-			relayOutbox(ctx, outboxRepo, js)
-		case <-reconcileTicker.C:
-			reconcileSvc.ReconcileBatch(ctx)
-		}
+	var wg sync.WaitGroup
+	for _, job := range []struct {
+		every time.Duration
+		run   func()
+	}{
+		{200 * time.Millisecond, func() { relayOutbox(ctx, outboxRepo, js) }},
+		{30 * time.Second, func() { reconcileSvc.Reconcile(ctx) }},
+		{30 * time.Second, func() { refundSvc.ResumeUnknown(ctx) }},
+		{cfg.CallbackPollInterval, func() {
+			if _, err := callbacks.DispatchBatch(ctx); err != nil && ctx.Err() == nil {
+				log.Error().Err(err).Msg("merchant callback dispatch failed")
+			}
+		}},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ticker := time.NewTicker(job.every)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					job.run()
+				}
+			}
+		}()
 	}
+	wg.Wait()
+	log.Info().Msg("worker stopped")
 }
 
 func relayOutbox(ctx context.Context, repo *postgres.OutboxRepository, js *natsbroker.JetStreamClient) {

@@ -151,6 +151,10 @@ func TestGuard_RedirectsWithoutSessionAndKeepsLoginAssets(t *testing.T) {
 	if got := body(t, res); got != "ASSET /dashboard/app.css" {
 		t.Fatalf("login stylesheet must stay public, got %q", got)
 	}
+	res = do(t, app, httptest.NewRequest(http.MethodGet, "/dashboard/js/theme.js", nil))
+	if got := body(t, res); got != "ASSET /dashboard/js/theme.js" {
+		t.Fatalf("login theme script must stay public, got %q", got)
+	}
 }
 
 func TestLogin_SuccessSetsCookieThenDashboardOpens(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/gofiber/fiber/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog/log"
 )
 
 type cachedIdemResponse struct {
@@ -27,7 +28,9 @@ func Idempotency(rdb *redis.Client, pgRepo *postgres.IdempotencyRepository, ttl 
 		}
 		authCtx, _ := c.Locals(LocalAuthContext).(domain.AuthContext)
 		merchantID := authCtx.MerchantID
-		reqHash := security.SHA256Hex(c.Body())
+		// The endpoint is part of the request: cancelling two payments has the same empty body.
+		endpoint := c.Method() + ":" + strings.TrimRight(c.Path(), "/") + ":"
+		reqHash := security.SHA256Hex(append([]byte(endpoint), c.Body()...))
 		redisKey := "idem:" + merchantID + ":" + key
 
 		if rdb != nil {
@@ -73,7 +76,9 @@ func Idempotency(rdb *redis.Client, pgRepo *postgres.IdempotencyRepository, ttl 
 
 		status := c.Response().StatusCode()
 		respBody := append([]byte(nil), c.Response().Body()...)
-		if status >= 200 && status < 500 {
+		// A 409 describes the moment, for example "another refund is being processed". Nothing
+		// was done, so the same key may be tried again, as after a 5xx.
+		if status >= 200 && status < 500 && status != fiber.StatusConflict {
 			if rdb != nil {
 				payload, _ := sonic.Marshal(cachedIdemResponse{
 					RequestHash: reqHash,
@@ -83,13 +88,16 @@ func Idempotency(rdb *redis.Client, pgRepo *postgres.IdempotencyRepository, ttl 
 				_ = rdb.Set(c.Context(), redisKey, payload, ttl).Err()
 			}
 			if pgRepo != nil {
-				_ = pgRepo.Save(c.Context(), postgres.IdempotencyRecord{
+				err := pgRepo.Save(c.Context(), postgres.IdempotencyRecord{
 					MerchantID:     merchantID,
 					IdempotencyKey: key,
 					RequestHash:    reqHash,
 					StatusCode:     status,
 					ResponseBody:   respBody,
 				})
+				if err != nil {
+					log.Error().Err(err).Str("merchant_id", merchantID).Msg("idempotency record not stored")
+				}
 			}
 		} else if rdb != nil {
 			_ = rdb.Del(c.Context(), redisKey).Err()

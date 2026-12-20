@@ -86,10 +86,11 @@ func fromChargeResponse(body []byte) (domain.VendorCreateResponse, error) {
 		return domain.VendorCreateResponse{}, err
 	}
 	return domain.VendorCreateResponse{
-		VendorRefID: parsed.TransactionID,
-		Status:      mapMidtransStatus(parsed.TransactionStatus, parsed.FraudStatus),
-		PaymentCode: parsed.QRString,
-		ExpiresAt:   time.Now().Add(qrisTTL).Unix(),
+		VendorRefID:   parsed.TransactionID,
+		Status:        mapMidtransStatus(parsed.TransactionStatus, parsed.FraudStatus),
+		PaymentCode:   parsed.QRString,
+		PaymentMethod: "QRIS",
+		ExpiresAt:     time.Now().Add(qrisTTL).Unix(),
 	}, nil
 }
 
@@ -118,3 +119,6 @@ func mapMidtransStatus(raw, fraud string) domain.TransactionStatus {
 		return domain.StatusPending
 	}
 }
+
+// SupportsChannel implements domain.ChannelChecker.
+func (c *Client) SupportsChannel(code string) bool { return strings.EqualFold(code, qrisChannel) }

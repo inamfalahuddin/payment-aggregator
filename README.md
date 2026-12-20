@@ -66,6 +66,50 @@ make down
    - **P95 Latency**: `histogram_quantile(0.95, sum(rate(aggregator_http_request_duration_seconds_bucket[1m])) by (le, path))`
    - **Status Circuit Breaker**: `aggregator_circuit_breaker_state`
 
+### Mendaftarkan channel pembayaran
+
+Channel menentukan vendor mana yang melayani pembayaran. Vendor dengan `priority` terkecil dicoba lebih dulu, dan hanya vendor di `VENDORS_ENABLED` yang bisa dipakai. `PUT` mengganti seluruh isi channel.
+
+```bash
+curl -X PUT localhost:8080/v1/admin/channels/VA_BCA \
+  -H 'X-Admin-Role: ADMIN' -H 'Content-Type: application/json' \
+  -d '{"name":"Virtual Account BCA","enabled":true,"vendors":[{"vendor_code":"XENDIT","priority":1,"enabled":true}]}'
+
+curl -H 'X-Admin-Role: ADMIN' localhost:8080/v1/admin/channels
+curl -X DELETE -H 'X-Admin-Role: ADMIN' localhost:8080/v1/admin/channels/VA_BCA
+```
+
+Untuk Xendit dan DOKU Checkout, begitu satu channel didaftarkan, daftarkan juga semua channel lain yang dipakai. Channel yang tidak terdaftar ditolak dengan 400. Manjo, Midtrans, dan DOKU QRIS tetap menerima `QRIS` tanpa didaftarkan.
+
+Di Xendit, `QRIS` dan `VA_<bank>` (BCA, BNI, BRI, MANDIRI, PERMATA, BSI, BJB, CIMB, SAHABAT_SAMPOERNA) membatasi halaman invoice ke metode itu saja. Kode lain menampilkan semua metode yang aktif di akun.
+
+Jika vendor menolak kredensial kita (401/403), pembayaran dialihkan ke vendor berikutnya di channel itu. Kalau tidak ada, API menjawab 503 `VENDOR_UNAVAILABLE`. Periksa API key vendor tersebut.
+
+### Refund yang hasilnya belum pasti
+
+Jika vendor tidak menjawab, refund disimpan sebagai `UNKNOWN` dan API menjawab 503 `REFUND_OUTCOME_UNKNOWN`. Untuk `DOKU_QRIS`, worker mengulanginya dengan nomor refund yang sama sampai hasilnya jelas. Untuk vendor lain, refund berikutnya pada pembayaran itu ditolak (409 `REFUND_UNRESOLVED`) sampai operator mengecek hasilnya di dashboard vendor lalu mencatatnya:
+
+```sql
+-- Daftar refund yang belum pasti
+SELECT r.id, r.transaction_id, i.vendor_code, r.amount, r.last_error, r.updated_at
+FROM transaction.refunds r JOIN transaction.inbound i ON i.id = r.transaction_id
+WHERE r.status = 'UNKNOWN' OR (r.status = 'PENDING' AND r.updated_at < NOW() - INTERVAL '2 minutes');
+
+-- Vendor TIDAK memproses refund
+UPDATE transaction.refunds SET status = 'FAILED', updated_at = NOW()
+WHERE id = '<refund_id>' AND status IN ('PENDING', 'UNKNOWN');
+
+-- Vendor SUDAH memproses refund
+WITH r AS (
+  UPDATE transaction.refunds SET status = 'SUCCESS', updated_at = NOW()
+  WHERE id = '<refund_id>' AND status IN ('PENDING', 'UNKNOWN')
+  RETURNING transaction_id, amount)
+UPDATE transaction.inbound i
+SET refunded_amount = i.refunded_amount + r.amount, updated_at = NOW(),
+    status = CASE WHEN i.refunded_amount + r.amount >= i.amount THEN 'REFUNDED' ELSE 'PARTIALLY_REFUNDED' END
+FROM r WHERE i.id = r.transaction_id;
+```
+
 ### Monitoring Worker & Callback Message Broker (NATS JetStream)
 
 1. **NATS JetStream Monitoring (`:8222`)**:
@@ -156,6 +200,8 @@ docker compose exec redis redis-cli
 
 ## 5. Cara Akses API (Auth, HMAC, Idempotency & Admin)
 
+Untuk merchant, berikan [Panduan Integrasi Merchant](docs/merchant-integration.md): alur, endpoint, callback, error, dan contoh kode.
+
 ### A. Public Merchant API (`/v1/payments/*`, `/v1/reports/*`)
 Wajib menyertakan header autentikasi berikut:
 - `X-API-Key`: API key merchant
@@ -204,6 +250,24 @@ make test-integration
 # Jalankan load test k6 (profil loadtest)
 make loadtest
 ```
+
+### Mock DOKU QRIS (tanpa kredensial DOKU)
+`make up-mock` menjalankan stack dengan vendor `DOKU_QRIS` yang diarahkan ke mock lokal (`cmd/mock-doku`, `localhost:8090`). Data mock hilang saat container restart. `{ref}` adalah ID transaksi aggregator.
+
+```bash
+# Simulasikan pelanggan membayar atau gagal membayar
+curl -X POST localhost:8090/__mock/qris/{ref}/pay
+curl -X POST localhost:8090/__mock/qris/{ref}/fail
+curl localhost:8090/__mock/qris/{ref}
+
+# Dua panggilan generate berikutnya dijawab 500
+curl -X POST localhost:8090/__mock/scenarios -d '{"operation":"generate","httpStatus":500,"caseCode":"01","responseMessage":"Internal Server Error","times":2}'
+# Timeout: DOKU tetap memproses, tetapi jawabannya terlambat 10 detik
+curl -X POST localhost:8090/__mock/scenarios -d '{"operation":"generate","delayMs":10000}'
+curl -X DELETE localhost:8090/__mock/scenarios
+```
+
+Mock menolak request yang tidak memuat semua field wajib di dokumentasi DOKU.
 
 ---
 

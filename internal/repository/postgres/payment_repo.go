@@ -49,14 +49,14 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 
 	const insertTx = `
 		INSERT INTO transaction.inbound (
-			id, merchant_id, order_id, idempotency_key, vendor_code, vendor_ref_id,
+			id, merchant_id, order_id, idempotency_key, vendor_code, vendor_ref_id, vendor_reference_no,
 			payment_channel, amount, fee_amount, refunded_amount, currency, status,
 			payment_code, payment_method, payment_url, callback_url, expires_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`
 
 	_, err = tx.Exec(ctx, insertTx,
 		txData.ID, txData.MerchantID, txData.OrderID, txData.IdempotencyKey,
-		txData.VendorCode, txData.VendorRefID, txData.Channel, txData.Amount,
+		txData.VendorCode, txData.VendorRefID, txData.VendorReferenceNo, txData.Channel, txData.Amount,
 		txData.FeeAmount, txData.RefundedAmount, txData.Currency, string(txData.Status),
 		txData.PaymentCode, txData.PaymentMethod, txData.PaymentURL, txData.CallbackURL, txData.ExpiresAt, txData.CreatedAt, txData.UpdatedAt,
 	)
@@ -80,7 +80,7 @@ func (r *PaymentRepository) CreateTransactionWithOutbox(ctx context.Context, txD
 
 // txSelect lists the columns that domain.Transaction reads. Both lookups share it.
 const txSelect = `
-	SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
+	SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''), COALESCE(vendor_reference_no, ''),
 	       payment_channel, amount, fee_amount, refunded_amount, currency, status,
 	       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''), COALESCE(callback_url, ''),
 	       expires_at, paid_at, created_at, updated_at
@@ -96,10 +96,15 @@ func (r *PaymentRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 }
 
 func (r *PaymentRepository) getTransaction(ctx context.Context, q string, args ...any) (*domain.Transaction, error) {
+	return scanTransaction(r.replica.QueryRow(ctx, q, args...))
+}
+
+// scanTransaction reads one row selected with txSelect.
+func scanTransaction(row rowScanner) (*domain.Transaction, error) {
 	var t domain.Transaction
 	var status string
-	err := r.replica.QueryRow(ctx, q, args...).Scan(
-		&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
+	err := row.Scan(
+		&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID, &t.VendorReferenceNo,
 		&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &status,
 		&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.CallbackURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
 	)
@@ -155,10 +160,12 @@ func (r *PaymentRepository) ListByMerchantKeyset(
 	return items, rows.Err()
 }
 
+// UpdateStatusByVendorRefWithOutbox stores a status reported by the vendor. With from set, it
+// returns ErrNotFound and changes nothing unless the payment still has that status.
 func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	ctx context.Context,
 	vendorCode, vendorRefID string,
-	nextStatus domain.TransactionStatus,
+	from, nextStatus domain.TransactionStatus,
 	outbox *domain.OutboxEvent,
 ) error {
 	tx, err := r.primary.Begin(ctx)
@@ -169,11 +176,11 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 
 	const q = `
 		UPDATE transaction.inbound
-		SET status = $1,
-		    paid_at = CASE WHEN $1 = 'SUCCESS' AND paid_at IS NULL THEN NOW() ELSE paid_at END,
+		SET status = $1::varchar,
+		    paid_at = CASE WHEN $1::varchar = 'SUCCESS' AND paid_at IS NULL THEN NOW() ELSE paid_at END,
 		    updated_at = NOW()
-		WHERE vendor_code = $2 AND vendor_ref_id = $3`
-	tag, err := tx.Exec(ctx, q, string(nextStatus), vendorCode, vendorRefID)
+		WHERE vendor_code = $2 AND vendor_ref_id = $3 AND ($4::varchar = '' OR status = $4::varchar)`
+	tag, err := tx.Exec(ctx, q, string(nextStatus), vendorCode, vendorRefID, string(from))
 	if err != nil {
 		return err
 	}
@@ -194,20 +201,10 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	return tx.Commit(ctx)
 }
 
-func (r *PaymentRepository) UpdateStatusAndRefund(
-	ctx context.Context,
-	id uuid.UUID,
-	merchantID string,
-	nextStatus domain.TransactionStatus,
-	refundDelta int64,
-) error {
-	const q = `
-		UPDATE transaction.inbound
-		SET status = $1,
-		    refunded_amount = refunded_amount + $2,
-		    updated_at = NOW()
-		WHERE id = $3 AND merchant_id = $4`
-	tag, err := r.primary.Exec(ctx, q, string(nextStatus), refundDelta, id, merchantID)
+func (r *PaymentRepository) UpdateStatus(ctx context.Context, id uuid.UUID, merchantID string, next domain.TransactionStatus) error {
+	tag, err := r.primary.Exec(ctx, `
+		UPDATE transaction.inbound SET status = $1, updated_at = NOW()
+		WHERE id = $2 AND merchant_id = $3`, string(next), id, merchantID)
 	if err != nil {
 		return err
 	}
@@ -217,19 +214,17 @@ func (r *PaymentRepository) UpdateStatusAndRefund(
 	return nil
 }
 
-func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]domain.Transaction, error) {
-	const q = `
-		SELECT id, merchant_id, order_id, idempotency_key, vendor_code, COALESCE(vendor_ref_id, ''),
-		       payment_channel, amount, fee_amount, refunded_amount, currency, status,
-		       COALESCE(payment_code, ''), COALESCE(payment_method, ''), COALESCE(payment_url, ''), COALESCE(callback_url, ''),
-	       expires_at, paid_at, created_at, updated_at
-		FROM transaction.inbound
+// ListStalePending returns undecided payments older than two minutes, oldest first,
+// that come after the given row. Start with zero values. Rows without a vendor
+// reference are left out: there is nothing to ask the vendor about.
+func (r *PaymentRepository) ListStalePending(ctx context.Context, after time.Time, afterID uuid.UUID, limit int) ([]domain.Transaction, error) {
+	rows, err := r.primary.Query(ctx, txSelect+`
 		WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS')
 		  AND created_at < NOW() - INTERVAL '2 minutes'
-		  AND vendor_ref_id IS NOT NULL
-		ORDER BY created_at ASC
-		LIMIT $1`
-	rows, err := r.primary.Query(ctx, q, limit)
+		  AND vendor_ref_id <> ''
+		  AND (created_at, id) > ($1, $2)
+		ORDER BY created_at ASC, id ASC
+		LIMIT $3`, after, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -237,17 +232,11 @@ func (r *PaymentRepository) ListStalePending(ctx context.Context, limit int) ([]
 
 	items := make([]domain.Transaction, 0, limit)
 	for rows.Next() {
-		var t domain.Transaction
-		var st string
-		if err := rows.Scan(
-			&t.ID, &t.MerchantID, &t.OrderID, &t.IdempotencyKey, &t.VendorCode, &t.VendorRefID,
-			&t.Channel, &t.Amount, &t.FeeAmount, &t.RefundedAmount, &t.Currency, &st,
-			&t.PaymentCode, &t.PaymentMethod, &t.PaymentURL, &t.CallbackURL, &t.ExpiresAt, &t.PaidAt, &t.CreatedAt, &t.UpdatedAt,
-		); err != nil {
+		t, err := scanTransaction(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.Status = domain.TransactionStatus(st)
-		items = append(items, t)
+		items = append(items, *t)
 	}
 	return items, rows.Err()
 }

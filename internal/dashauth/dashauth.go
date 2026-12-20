@@ -32,6 +32,7 @@ const (
 var publicAssets = map[string]bool{
 	"/dashboard/app.css":     true,
 	"/dashboard/js/login.js": true,
+	"/dashboard/js/theme.js": true,
 }
 
 // Auth checks dashboard logins and issues session cookies.

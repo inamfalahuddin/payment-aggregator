@@ -36,18 +36,6 @@ services:
       - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ./migrations/000001_init_schema.up.sql:/docker-entrypoint-initdb.d/01_init_schema.sql:ro
-      - ./migrations/000002_indexes_and_partitions.up.sql:/docker-entrypoint-initdb.d/02_indexes_and_partitions.sql:ro
-      - ./migrations/000003_materialized_views.up.sql:/docker-entrypoint-initdb.d/03_materialized_views.sql:ro
-      - ./migrations/000004_http_exchanges.up.sql:/docker-entrypoint-initdb.d/04_http_exchanges.sql:ro
-      - ./migrations/000005_vendors_table.up.sql:/docker-entrypoint-initdb.d/05_vendors_table.sql:ro
-      - ./migrations/000006_channel_routing.up.sql:/docker-entrypoint-initdb.d/06_channel_routing.sql:ro
-      - ./migrations/000007_transaction_schema.up.sql:/docker-entrypoint-initdb.d/07_transaction_schema.sql:ro
-      - ./migrations/000008_vendor_schemas.up.sql:/docker-entrypoint-initdb.d/08_vendor_schemas.sql:ro
-      - ./migrations/000009_transaction_schema.up.sql:/docker-entrypoint-initdb.d/09_transaction_schema.sql:ro
-      - ./migrations/000010_merchants_schema.up.sql:/docker-entrypoint-initdb.d/10_merchants_schema.sql:ro
-      - ./migrations/000011_summary_schema.up.sql:/docker-entrypoint-initdb.d/11_summary_schema.sql:ro
-      - ./migrations/000012_transaction_payment_fields.up.sql:/docker-entrypoint-initdb.d/12_transaction_payment_fields.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aggregator -d payment_aggregator"]
       interval: 5s
@@ -112,6 +100,33 @@ services:
       timeout: 3s
       retries: 10
 
+  migrate:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: tools
+    command: ["up"]
+    restart: "no"
+    environment:
+      DB_PRIMARY_DSN: "postgres://aggregator:aggregator_secret@postgres:5432/payment_aggregator?sslmode=disable"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  seed:
+    profiles: ["seed"]
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+      target: tools
+    entrypoint: ["/usr/local/bin/seed"]
+    environment:
+      DB_PRIMARY_DSN: "postgres://aggregator:aggregator_secret@postgres:5432/payment_aggregator?sslmode=disable"
+      AES_MASTER_KEY_HEX: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build:
       context: .
@@ -163,6 +178,8 @@ services:
       - "${API_HOST_PORT:-8080}:8080"
       - "6060:6060"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       pgbouncer:
         condition: service_started
       redis:
@@ -215,6 +232,8 @@ services:
     volumes:
       - ./secrets:/etc/payment-aggregator/secrets:ro
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       pgbouncer:
         condition: service_started
       redis:

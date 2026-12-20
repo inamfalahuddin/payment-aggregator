@@ -80,14 +80,14 @@ func (c *Client) CreatePayment(ctx context.Context, req domain.VendorCreateReque
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return domain.VendorCreateResponse{}, fmt.Errorf("%w: doku status %d", domain.ErrValidation, resp.StatusCode)
+		return domain.VendorCreateResponse{}, fmt.Errorf("%w: doku status %d", vendor.RejectionError(resp.StatusCode), resp.StatusCode)
 	}
 
 	return fromDOKUCreateResponse(body)
 }
 
-func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (domain.TransactionStatus, error) {
-	target := "/orders/v1/status/" + vendorRefID
+func (c *Client) GetPaymentStatus(ctx context.Context, ref domain.VendorPaymentRef) (domain.TransactionStatus, error) {
+	target := "/orders/v1/status/" + ref.VendorRefID
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+target, nil)
 	if err != nil {
 		return "", err
@@ -113,14 +113,14 @@ func (c *Client) GetPaymentStatus(ctx context.Context, vendorRefID string) (doma
 	return mapDOKUStatus(parsed.Transaction.Status), nil
 }
 
-func (c *Client) CancelPayment(_ context.Context, _ string) error {
+func (c *Client) CancelPayment(_ context.Context, _ domain.VendorPaymentRef) error {
 	return fmt.Errorf("%w: doku cancel not supported for active checkout", domain.ErrValidation)
 }
 
-func (c *Client) RefundPayment(ctx context.Context, vendorRefID string, amount int64, reason string) error {
+func (c *Client) RefundPayment(ctx context.Context, req domain.VendorRefundRequest) error {
 	payload, err := sonic.Marshal(map[string]any{
-		"order":  map[string]any{"invoice_number": vendorRefID, "amount": amount},
-		"reason": reason,
+		"order":  map[string]any{"invoice_number": req.VendorRefID, "amount": req.Amount},
+		"reason": req.Reason,
 	})
 	if err != nil {
 		return err

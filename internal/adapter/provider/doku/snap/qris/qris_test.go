@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"payment-aggregator/internal/domain"
+	"payment-aggregator/internal/resilience"
 )
 
 const testSecret = "test-client-secret"
@@ -141,25 +142,36 @@ func TestToken_IsCachedAcrossCalls(t *testing.T) {
 	}
 }
 
-func TestToken_RejectedCallClearsCacheAndRetries(t *testing.T) {
+func TestToken_RejectedCallRetriesWithNewToken(t *testing.T) {
 	c, fake, _ := newTestClient(t)
 	req := domain.VendorCreateRequest{TransactionID: "tx-2", Amount: 1000, Currency: "IDR"}
 	if _, err := c.CreatePayment(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	// The next QRIS call is rejected with 401: the call reports a transient
-	// error, and the cache is cleared so the retry fetches a new token.
+	// The next QRIS call is rejected with 401: the adapter fetches a new token and
+	// repeats the call, so the caller sees no error.
 	fake.mu.Lock()
 	fake.rejectToken = true
 	fake.mu.Unlock()
-	if _, err := c.CreatePayment(context.Background(), req); err == nil {
-		t.Fatal("rejected call must return an error")
-	}
-	if _, err := c.CreatePayment(context.Background(), req); err != nil {
-		t.Fatalf("after token reset: %v", err)
+	if err := c.RefundPayment(context.Background(), domain.VendorRefundRequest{VendorPaymentRef: domain.VendorPaymentRef{VendorRefID: "tx-2"}, RefundNo: "refund-1", Amount: 1000, Reason: "test"}); err != nil {
+		t.Fatalf("refund with a revoked token: %v", err)
 	}
 	if fake.tokenHits != 2 {
 		t.Fatalf("token requested %d times, want 2", fake.tokenHits)
+	}
+}
+
+// After a timeout DOKU may hold the payment, so the reference must come back with
+// the error: without it the payment can never be reconciled.
+func TestCreatePayment_TransientErrorKeepsReference(t *testing.T) {
+	c, _, srv := newTestClient(t)
+	if _, err := c.CreatePayment(context.Background(), domain.VendorCreateRequest{TransactionID: "tx-a", Amount: 1000, Currency: "IDR"}); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	resp, err := c.CreatePayment(context.Background(), domain.VendorCreateRequest{TransactionID: "tx-b", Amount: 1000, Currency: "IDR"})
+	if !resilience.IsTransient(err) || resp.VendorRefID != "tx-b" {
+		t.Fatalf("resp = %+v, err = %v; want reference tx-b with a transient error", resp, err)
 	}
 }
 
@@ -189,7 +201,7 @@ func TestGetPaymentStatus_MapsLatestTransactionStatus(t *testing.T) {
 
 func TestRefundPayment_Succeeds(t *testing.T) {
 	c, _, _ := newTestClient(t)
-	if err := c.RefundPayment(context.Background(), "tx-9", 5000, "customer request"); err != nil {
+	if err := c.RefundPayment(context.Background(), domain.VendorRefundRequest{VendorPaymentRef: domain.VendorPaymentRef{VendorRefID: "tx-9"}, RefundNo: "refund-1", Amount: 5000, Reason: "customer request"}); err != nil {
 		t.Fatalf("refund: %v", err)
 	}
 }
