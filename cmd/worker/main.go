@@ -75,7 +75,7 @@ func main() {
 		run   func()
 	}{
 		{200 * time.Millisecond, func() { relayOutbox(ctx, outboxRepo, js) }},
-		{30 * time.Second, func() { reconcileSvc.Reconcile(ctx) }},
+		{service.ReconcileInterval, func() { reconcileSvc.Reconcile(ctx) }},
 		{30 * time.Second, func() { refundSvc.ResumeUnknown(ctx) }},
 		{cfg.CallbackPollInterval, func() {
 			if _, err := callbacks.DispatchBatch(ctx); err != nil && ctx.Err() == nil {

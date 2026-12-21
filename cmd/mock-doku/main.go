@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"payment-aggregator/internal/mock/doku"
@@ -44,6 +45,7 @@ func run() error {
 			ClientSecret: env("MOCK_DOKU_CLIENT_SECRET", "mock-secret"),
 			MerchantID:   env("MOCK_DOKU_MERCHANT_ID", "MOCK-MERCHANT"),
 			PublicKey:    pub,
+			CORSOrigins:  strings.Split(env("MOCK_DOKU_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080"), ","),
 			Logf:         log.Printf,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,

@@ -1,4 +1,4 @@
-.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build migrate migrate-status migrate-down seed mock-keys up-mock down-mock
+.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build migrate migrate-status migrate-down seed mock-keys up-mock down-mock simulator
 
 up:
 	docker compose up -d --build
@@ -62,3 +62,8 @@ up-mock: mock-keys
 
 down-mock:
 	docker compose -f docker-compose.yml -f docker-compose.mock.yml down
+
+# Prints the QRIS simulator URLs of the local DOKU mock (make up-mock first).
+simulator:
+	@echo "Simulator mandiri: http://127.0.0.1:$${MOCK_DOKU_HOST_PORT:-8090}/__mock/simulator"
+	@echo "Dashboard:         http://localhost:$${API_HOST_PORT:-8080}/dashboard (menu Simulator QRIS)"

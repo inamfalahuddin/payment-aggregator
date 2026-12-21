@@ -174,18 +174,55 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// The locked CTE reads the previous status under FOR UPDATE, so a webhook and a
+	// reconciliation run for the same payment cannot both see it as not yet successful.
 	const q = `
-		UPDATE transaction.inbound
+		WITH locked AS (
+			SELECT id, status FROM transaction.inbound
+			WHERE vendor_code = $2 AND vendor_ref_id = $3 AND ($4::varchar = '' OR status = $4::varchar)
+			FOR UPDATE
+		)
+		UPDATE transaction.inbound i
 		SET status = $1::varchar,
-		    paid_at = CASE WHEN $1::varchar = 'SUCCESS' AND paid_at IS NULL THEN NOW() ELSE paid_at END,
+		    paid_at = CASE WHEN $1::varchar = 'SUCCESS' AND i.paid_at IS NULL THEN NOW() ELSE i.paid_at END,
 		    updated_at = NOW()
-		WHERE vendor_code = $2 AND vendor_ref_id = $3 AND ($4::varchar = '' OR status = $4::varchar)`
-	tag, err := tx.Exec(ctx, q, string(nextStatus), vendorCode, vendorRefID, string(from))
+		FROM locked
+		WHERE i.id = locked.id
+		RETURNING i.id, i.merchant_id, locked.status, i.amount - i.fee_amount - i.refunded_amount`
+	rows, err := tx.Query(ctx, q, string(nextStatus), vendorCode, vendorRefID, string(from))
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	var changed []paymentStatusChange
+	for rows.Next() {
+		var c paymentStatusChange
+		var prev string
+		if err := rows.Scan(&c.id, &c.merchantID, &prev, &c.net); err != nil {
+			rows.Close()
+			return err
+		}
+		c.prev = domain.TransactionStatus(prev)
+		changed = append(changed, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(changed) == 0 {
 		return domain.ErrNotFound
+	}
+
+	// Credit the merchant once, on the transition into SUCCESS. Net is what the merchant
+	// keeps: the amount less the fee and any refunded part.
+	if nextStatus == domain.StatusSuccess {
+		for _, c := range changed {
+			if c.prev == domain.StatusSuccess || c.net <= 0 {
+				continue
+			}
+			if err := creditPaymentToBalance(ctx, tx, c); err != nil {
+				return err
+			}
+		}
 	}
 
 	if outbox != nil {
@@ -201,6 +238,33 @@ func (r *PaymentRepository) UpdateStatusByVendorRefWithOutbox(
 	return tx.Commit(ctx)
 }
 
+// paymentStatusChange is one payment row moved by UpdateStatusByVendorRefWithOutbox.
+type paymentStatusChange struct {
+	id         uuid.UUID
+	merchantID string
+	prev       domain.TransactionStatus
+	net        int64
+}
+
+// creditPaymentToBalance adds a successful payment's net amount to the merchant's
+// active balance, inside the transaction that marks the payment successful.
+func creditPaymentToBalance(ctx context.Context, tx pgx.Tx, c paymentStatusChange) error {
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO merchants.balances (merchant_id) VALUES ($1) ON CONFLICT DO NOTHING`, c.merchantID); err != nil {
+		return err
+	}
+	_, err := PostBalanceEntryTx(ctx, tx, domain.BalanceEntry{
+		MerchantID:    c.merchantID,
+		Direction:     domain.DirectionCredit,
+		Bucket:        domain.BucketActive,
+		Amount:        c.net,
+		ReferenceType: "TRANSACTION",
+		ReferenceID:   c.id.String(),
+		Description:   "Pembayaran sukses",
+	})
+	return err
+}
+
 func (r *PaymentRepository) UpdateStatus(ctx context.Context, id uuid.UUID, merchantID string, next domain.TransactionStatus) error {
 	tag, err := r.primary.Exec(ctx, `
 		UPDATE transaction.inbound SET status = $1, updated_at = NOW()
@@ -214,13 +278,13 @@ func (r *PaymentRepository) UpdateStatus(ctx context.Context, id uuid.UUID, merc
 	return nil
 }
 
-// ListStalePending returns undecided payments older than two minutes, oldest first,
+// ListStalePending returns undecided payments older than ten seconds, oldest first,
 // that come after the given row. Start with zero values. Rows without a vendor
 // reference are left out: there is nothing to ask the vendor about.
 func (r *PaymentRepository) ListStalePending(ctx context.Context, after time.Time, afterID uuid.UUID, limit int) ([]domain.Transaction, error) {
 	rows, err := r.primary.Query(ctx, txSelect+`
 		WHERE status IN ('PENDING', 'PENDING_AMBIGUOUS')
-		  AND created_at < NOW() - INTERVAL '2 minutes'
+		  AND created_at < NOW() - INTERVAL '10 seconds'
 		  AND vendor_ref_id <> ''
 		  AND (created_at, id) > ($1, $2)
 		ORDER BY created_at ASC, id ASC

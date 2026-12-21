@@ -138,6 +138,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bord
 th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover { background: var(--surface-2); }
+tr.clickable.active { background: var(--surface-2); font-weight: 600; }
 .err-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 12px; }
 .actions { display: flex; gap: 6px; }
 .error { color: var(--status-critical); font-size: 13px; }

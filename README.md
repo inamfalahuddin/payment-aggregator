@@ -269,6 +269,12 @@ curl -X DELETE localhost:8090/__mock/scenarios
 
 Mock menolak request yang tidak memuat semua field wajib di dokumentasi DOKU.
 
+**Simulator QRIS.** Ada dua tampilan untuk mensimulasikan pelanggan yang membayar:
+- Di dashboard: menu **Simulator QRIS** (`http://localhost:8080/dashboard`, setelah login). Isi URL mock dengan `http://127.0.0.1:8090` lalu klik **Simpan URL**. Browser memanggil mock langsung, jadi mock harus mengizinkan origin dashboard lewat `MOCK_DOKU_CORS_ORIGINS` (default `http://localhost:8080,http://127.0.0.1:8080`). Ubah nilainya jika `API_HOST_PORT` bukan 8080.
+- Mandiri, tanpa dashboard: `http://127.0.0.1:8090/__mock/simulator`.
+
+Keduanya menampilkan daftar QRIS, QR-nya, dan tombol **Bayar** atau **Gagal**. Mock hanya mengubah status di sisi DOKU. Aggregator mengetahui perubahan itu saat worker melakukan reconciliation, lalu worker mengirim callback ke merchant. Tunggu sampai reconciliation berjalan.
+
 ---
 
 ## 7. Simulasi Spesifikasi Server (CPU, RAM & Perbandingan Benchmark)

@@ -79,6 +79,17 @@ let inc = null;
 let out = null;
 let outLoaded = false;
 let searchTimer = null;
+let refreshTimer = null;
+
+// Tabel dimuat ulang berkala, supaya status dan callback yang berubah langsung terlihat
+// tanpa menekan muat ulang. Halaman dan filter yang sedang dipakai tetap.
+const REFRESH_MS = 5000;
+
+function refreshActive() {
+  if (!root || document.hidden) return;
+  if (root.querySelector('#panel-out').hidden) inc.load();
+  else out.load();
+}
 
 export function render(r) {
   root = r;
@@ -243,6 +254,8 @@ export function render(r) {
 
   loadFilterOptions();
   inc.load();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(refreshActive, REFRESH_MS);
 }
 
 // Mengisi beberapa field sekaligus: { id: nilai }.
@@ -361,6 +374,8 @@ async function loadFilterOptions() {
 
 export function destroy() {
   clearTimeout(searchTimer);
+  clearInterval(refreshTimer);
+  refreshTimer = null;
   root = null;
   inc = null;
   out = null;

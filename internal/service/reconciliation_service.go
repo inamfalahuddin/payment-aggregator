@@ -18,8 +18,11 @@ import (
 const (
 	reconcileBatchSize   = 100
 	reconcileConcurrency = 10
-	// reconcileBudget ends a run before the worker's next 30s tick.
-	reconcileBudget = 25 * time.Second
+	// reconcileBudget ends a run before the worker's next tick (reconcileInterval).
+	reconcileBudget = 4 * time.Second
+	// ReconcileInterval is how often the worker asks the vendors about undecided payments.
+	// DOKU QRIS sends no webhook to us yet, so this polling is what moves a paid QR to SUCCESS.
+	ReconcileInterval = 5 * time.Second
 	// ambiguousMaxAge is longer than any QR we create stays valid (24h).
 	ambiguousMaxAge = 25 * time.Hour
 )
@@ -94,6 +97,13 @@ func (s *ReconciliationService) reconcileOne(ctx context.Context, tx domain.Tran
 	if tx.Status == domain.StatusPendingAmbiguous && (status == domain.StatusExpired || status == domain.StatusCancelled) {
 		status = domain.StatusFailed // the merchant was never given this payment
 	}
+	applyVendorStatus(ctx, s.repo, s.log, tx, status)
+}
+
+// applyVendorStatus moves tx to the status the vendor reported, when the state machine
+// allows it, and queues the merchant webhook in the same transaction. Shared by the
+// reconciliation worker and the on-demand sync endpoint.
+func applyVendorStatus(ctx context.Context, repo *postgres.PaymentRepository, log zerolog.Logger, tx domain.Transaction, status domain.TransactionStatus) {
 	if status == tx.Status || !tx.Status.CanTransitionTo(status) {
 		return
 	}
@@ -111,9 +121,9 @@ func (s *ReconciliationService) reconcileOne(ctx context.Context, tx domain.Tran
 		EventType:     "WEBHOOK_DISPATCH",
 		Payload:       payload,
 	}
-	err = s.repo.UpdateStatusByVendorRefWithOutbox(ctx, tx.VendorCode, tx.VendorRefID, tx.Status, status, outbox)
+	err := repo.UpdateStatusByVendorRefWithOutbox(ctx, tx.VendorCode, tx.VendorRefID, tx.Status, status, outbox)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) { // not found: it changed while the vendor was asked
-		s.log.Error().Err(err).Str("tx_id", tx.ID.String()).Msg("reconciliation update failed")
+		log.Error().Err(err).Str("tx_id", tx.ID.String()).Msg("reconciliation update failed")
 	}
 }
 

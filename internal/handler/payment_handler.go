@@ -95,6 +95,21 @@ func (h *PaymentHandler) GetByID(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(txData)
 }
 
+// Sync POST /payments/:id/sync: tanya status ke vendor sekarang, lalu kembalikan
+// pembayaran terbaru. Aman diulang; tidak memerlukan Idempotency-Key.
+func (h *PaymentHandler) Sync(c *fiber.Ctx) error {
+	id, err := parsePaymentID(c)
+	if err != nil {
+		return handleDomainError(c, err)
+	}
+	authCtx, _ := c.Locals(middleware.LocalAuthContext).(domain.AuthContext)
+	txData, err := h.svc.SyncPayment(c.Context(), authCtx.MerchantID, id)
+	if err != nil {
+		return handleDomainError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(txData)
+}
+
 // parsePaymentID reads the :id path parameter. A bad id is a validation error (400).
 func parsePaymentID(c *fiber.Ctx) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Params("id"))

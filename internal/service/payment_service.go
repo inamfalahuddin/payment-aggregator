@@ -177,6 +177,32 @@ func (s *PaymentService) GetPayment(ctx context.Context, merchantID string, id u
 	return s.repo.GetByIDForMerchant(ctx, id, merchantID)
 }
 
+// SyncPayment menanyakan status terbaru ke vendor untuk satu pembayaran yang belum
+// final, lalu mengembalikan data terbaru. Dipakai saat merchant tidak mau menunggu
+// siklus reconcile (30 detik) atau callback vendor belum sampai.
+func (s *PaymentService) SyncPayment(ctx context.Context, merchantID string, id uuid.UUID) (*domain.Transaction, error) {
+	tx, err := s.repo.GetByIDForMerchant(ctx, id, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	if tx.Status != domain.StatusPending && tx.Status != domain.StatusPendingAmbiguous {
+		return tx, nil
+	}
+	entry, err := s.registry.Get(tx.VendorCode)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", domain.ErrVendorUnavailable, err.Error())
+	}
+	status, err := entry.Vendor.GetPaymentStatus(ctx, tx.VendorRef())
+	if err != nil {
+		return nil, fmt.Errorf("%w: status lookup: %s", domain.ErrVendorUnavailable, err.Error())
+	}
+	if tx.Status == domain.StatusPendingAmbiguous && (status == domain.StatusExpired || status == domain.StatusCancelled) {
+		status = domain.StatusFailed
+	}
+	applyVendorStatus(ctx, s.repo, zerolog.Nop(), *tx, status)
+	return s.repo.GetByIDForMerchant(ctx, id, merchantID)
+}
+
 func (s *PaymentService) ListPayments(ctx context.Context, merchantID, status, cursor string, limit int) ([]domain.Transaction, string, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50

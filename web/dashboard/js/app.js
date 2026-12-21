@@ -7,8 +7,9 @@ import * as logs from './pages/logs.js';
 import * as vendor from './pages/vendor.js';
 import * as channel from './pages/channel.js';
 import * as merchants from './pages/merchants.js';
+import * as simulator from './pages/simulator.js';
 
-const PAGES = { monitoring, transaksi, merchants, logs, vendor, channel };
+const PAGES = { monitoring, transaksi, merchants, logs, vendor, channel, simulator };
 // Tautan lama tetap berfungsi: Ikhtisar dan Broker sekarang ada di halaman Monitoring.
 const ALIASES = { ikhtisar: 'monitoring', broker: 'monitoring' };
 const root = document.getElementById('page');

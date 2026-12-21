@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simulator QRIS · Mock DOKU</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #1d2330; }
+    header { padding: 12px 20px; background: #1d2330; color: #fff; }
+    main { display: grid; grid-template-columns: 1fr 340px; gap: 16px; padding: 16px 20px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e3e6ea; font-size: 14px; }
+    tr.pick { background: #eef4ff; cursor: pointer; }
+    tr:not(.head) { cursor: pointer; }
+    .panel { background: #fff; padding: 12px; border-radius: 6px; }
+    .panel img { width: 100%; max-width: 320px; display: block; margin: 0 auto; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e3e6ea; }
+    .PENDING { background: #fff3c4; } .SUCCESS { background: #c8f2d0; } .FAILED { background: #ffd1d1; }
+    button { padding: 8px 12px; margin-right: 6px; cursor: pointer; }
+    .msg { min-height: 1.2em; font-size: 13px; color: #555; }
+    .note { font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Simulator QRIS</strong> · mock DOKU, hanya untuk development
+  </header>
+  <main>
+    <section>
+      <p class="note">Callback ke merchant dikirim worker setelah status berubah di aggregator. Tunggu sampai reconciliation berjalan.</p>
+      <table>
+        <thead><tr class="head"><th>Partner ref</th><th>Nominal</th><th>Status</th><th>Kedaluwarsa</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="4">Memuat…</td></tr></tbody>
+      </table>
+    </section>
+    <aside class="panel">
+      <div id="detail"><p class="note">Pilih satu transaksi di kiri.</p></div>
+      <p class="msg" id="msg"></p>
+    </aside>
+  </main>
+  <script>
+    const LABEL = { '00': 'SUCCESS', '03': 'PENDING', '04': 'REFUNDED', '05': 'CANCELED', '06': 'FAILED' };
+    let selected = null;
+    let lastList = [];
+
+    async function load() {
+      try {
+        const res = await fetch('/__mock/qris', { cache: 'no-store' });
+        lastList = await res.json();
+        draw();
+      } catch (err) {
+        document.getElementById('msg').textContent = 'Gagal memuat daftar: ' + err.message;
+      }
+    }
+
+    function draw() {
+      const rows = document.getElementById('rows');
+      if (!lastList.length) {
+        rows.innerHTML = '<tr><td colspan="4">Belum ada QRIS. Buat pembayaran lewat aggregator.</td></tr>';
+        return;
+      }
+      rows.innerHTML = '';
+      for (const tx of lastList) {
+        const status = LABEL[tx.latestTransactionStatus] || tx.latestTransactionStatus;
+        const tr = document.createElement('tr');
+        if (tx.partnerReferenceNo === selected) tr.className = 'pick';
+        tr.innerHTML = '<td></td><td></td><td><span class="badge"></span></td><td></td>';
+        tr.children[0].textContent = tx.partnerReferenceNo;
+        tr.children[1].textContent = tx.amount.value + ' ' + tx.amount.currency;
+        tr.children[2].firstChild.textContent = status;
+        tr.children[2].firstChild.className = 'badge ' + status;
+        tr.children[3].textContent = new Date(tx.expiresAt).toLocaleString('id-ID');
+        tr.onclick = () => { selected = tx.partnerReferenceNo; draw(); showDetail(tx); };
+        rows.appendChild(tr);
+      }
+      const current = lastList.find((t) => t.partnerReferenceNo === selected);
+      if (current) showDetail(current, true);
+    }
+
+    // Redraws the panel only when the status changes or another code is picked,
+    // so the QR image is not reloaded on every poll.
+    let shown = '';
+    function showDetail(tx, fromPoll = false) {
+      const key = tx.partnerReferenceNo + '|' + tx.latestTransactionStatus;
+      if (fromPoll && key === shown) return;
+      shown = key;
+      const pending = tx.latestTransactionStatus === '03';
+      const ref = encodeURIComponent(tx.partnerReferenceNo);
+      document.getElementById('detail').innerHTML =
+        '<h3></h3><img alt="QR QRIS" src="/__mock/qris/' + ref + '/qr.png">' +
+        '<p>' + (pending ? '' : '<span class="note">Status sudah final, tidak bisa diubah.</span>') + '</p>' +
+        '<button id="pay"' + (pending ? '' : ' disabled') + '>Bayar</button>' +
+        '<button id="fail"' + (pending ? '' : ' disabled') + '>Gagal</button>';
+      document.querySelector('#detail h3').textContent = tx.partnerReferenceNo;
+      document.getElementById('pay').onclick = () => act(tx.partnerReferenceNo, 'pay');
+      document.getElementById('fail').onclick = () => act(tx.partnerReferenceNo, 'fail');
+    }
+
+    async function act(ref, action) {
+      const msg = document.getElementById('msg');
+      const res = await fetch('/__mock/qris/' + encodeURIComponent(ref) + '/' + action, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      msg.textContent = res.ok ? (action === 'pay' ? 'Pembayaran berhasil disimulasikan.' : 'Ditandai gagal.') : (body.error || 'Gagal: HTTP ' + res.status);
+      load();
+    }
+
+    load();
+    setInterval(load, 2000);
+  </script>
+</body>
+</html>

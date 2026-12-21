@@ -51,6 +51,25 @@ func (r *SummaryRepository) AppendSettleHistory(ctx context.Context, db sqlExece
 // bucket's balance after the entry. A debit that would make the balance negative is
 // rejected as a validation error by the table's CHECK constraint.
 func (r *SummaryRepository) PostBalanceEntry(ctx context.Context, e domain.BalanceEntry) (int64, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	after, err := PostBalanceEntryTx(ctx, tx, e)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return after, nil
+}
+
+// PostBalanceEntryTx is PostBalanceEntry inside a transaction the caller owns, so a
+// balance credit can commit together with the payment status change that earns it.
+func PostBalanceEntryTx(ctx context.Context, tx pgx.Tx, e domain.BalanceEntry) (int64, error) {
 	column, err := bucketColumn(e.Bucket)
 	if err != nil {
 		return 0, err
@@ -67,12 +86,6 @@ func (r *SummaryRepository) PostBalanceEntry(ctx context.Context, e domain.Balan
 	default:
 		return 0, fmt.Errorf("%w: direction must be %s or %s", domain.ErrValidation, domain.DirectionCredit, domain.DirectionDebit)
 	}
-
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
 	// column is one of two fixed names from bucketColumn, never user input.
 	update := fmt.Sprintf(`
@@ -101,9 +114,6 @@ func (r *SummaryRepository) PostBalanceEntry(ctx context.Context, e domain.Balan
 	if _, err := tx.Exec(ctx, insert,
 		e.MerchantID, e.Direction, e.Bucket, e.Amount, after, e.ReferenceType, e.ReferenceID, e.Description,
 	); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return after, nil

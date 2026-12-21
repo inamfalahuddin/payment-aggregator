@@ -232,7 +232,7 @@ func (s *mockStack) paidMany(t *testing.T, n int) []payment {
 	return out
 }
 
-// makeStale moves created_at back, because the worker skips payments younger than 2 minutes.
+// makeStale moves created_at back, because the worker skips payments younger than 10 seconds.
 func (s *mockStack) makeStale(t *testing.T, id, by string) {
 	t.Helper()
 	mustExec(t, s.pool, `UPDATE transaction.inbound SET created_at = created_at - $2::text::interval WHERE id = $1::uuid`, id, by)

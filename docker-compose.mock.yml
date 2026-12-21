@@ -19,6 +19,9 @@ services:
     environment:
       MOCK_DOKU_ADDR: ":8090"
       MOCK_DOKU_PUBLIC_KEY_PATH: /keys/doku_qris_public.pem
+      # Dashboard origins allowed to call /__mock from the browser. Change this if
+      # API_HOST_PORT is not 8080.
+      MOCK_DOKU_CORS_ORIGINS: ${MOCK_DOKU_CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
     volumes:
       - ./.mock/doku:/keys:ro
     ports:

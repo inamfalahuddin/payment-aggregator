@@ -19,6 +19,7 @@ func registerPaymentRoutes(grp fiber.Router, deps Dependencies) {
 	grp.Post("/", idem, deps.PaymentHandler.Create)
 	grp.Get("/", deps.PaymentHandler.List)
 	grp.Get("/:id", deps.PaymentHandler.GetByID)
+	grp.Post("/:id/sync", deps.PaymentHandler.Sync)
 	grp.Post("/:id/cancel", idem, deps.PaymentHandler.Cancel)
 	grp.Post("/:id/refunds", idem, deps.PaymentHandler.Refund)
 }

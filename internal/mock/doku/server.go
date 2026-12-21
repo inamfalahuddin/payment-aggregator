@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,10 @@ type Config struct {
 	PublicKey    *rsa.PublicKey
 	Now          func() time.Time
 	Logf         func(format string, args ...any)
+	// CORSOrigins lists the browser origins allowed to call the /__mock endpoints,
+	// such as the dashboard. Other origins get no CORS headers, so a page on any
+	// other site cannot mark a QR as paid.
+	CORSOrigins []string
 }
 
 type transaction struct {
@@ -74,7 +79,32 @@ func New(cfg Config) *Server {
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/__mock/") && !s.allowBrowserOrigin(w, r) {
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// allowBrowserOrigin adds CORS headers for an allowed origin on /__mock paths.
+// It returns false when the request was a preflight and has been answered.
+func (s *Server) allowBrowserOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	w.Header().Add("Vary", "Origin")
+	if !slices.Contains(s.cfg.CORSOrigins, origin) {
+		return true
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	if r.Method != http.MethodOptions {
+		return true
+	}
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.WriteHeader(http.StatusNoContent)
+	return false
+}
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+pathToken, s.handleToken)
