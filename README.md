@@ -19,6 +19,9 @@ make up
 # Jalankan mode development dengan Air live-reload (otomatis rebuild saat .go / .yaml berubah)
 make up-dev
 
+# Sama seperti up-dev, tetapi memakai mock DOKU: tidak butuh kredensial vendor asli
+make up-dev-mock
+
 # Jalankan stack + Prometheus (observability profile)
 make up-obs
 
@@ -28,6 +31,8 @@ make logs
 # Hentikan semua container dan hapus volume
 make down
 ```
+
+> **`POST /v1/payments` menjawab 503 `VENDOR_UNAVAILABLE` dengan `xendit status 401`?** `XENDIT_API_KEY` di `.env` kosong, salah, atau masih placeholder. Isi dengan key development dari dashboard Xendit (berawalan `xnd_development_`), atau pakai `make up-dev-mock`.
 
 ### Daftar Port & Akses Layanan Lokal
 
@@ -42,6 +47,102 @@ make down
 | **PgBouncer** | `localhost:6432` | Transaction pooler ke PostgreSQL |
 | **Redis** | `localhost:6379` | Idempotency lock & anti-replay nonce |
 | **NATS JetStream** | `localhost:4222` (client), `http://localhost:8222` (monitoring) | Event streaming & `/healthz` NATS |
+
+### Build Image Docker
+
+Semua image dibangun dari satu file multi-stage, [deployments/Dockerfile](deployments/Dockerfile). Pilih image dengan `--target`. Jalankan dari root project (konteks build = `.`):
+
+| Target | Isi | Ukuran (terukur) |
+| :--- | :--- | :--- |
+| `api` | Binary `api` + `.config.toml` | ~40 MB (~9 MB terkompresi saat di-push/pull) |
+| `worker` | Binary `worker` + `.config.toml` | ~36 MB (~8 MB terkompresi) |
+| `tools` | Binary `migrate` & `seed` + folder `migrations/` | ~30 MB |
+| `mock-doku` | Mock DOKU QRIS, hanya untuk lokal | ~15 MB |
+| `dev` | Toolchain Go + Air untuk live-reload | ~734 MB, **jangan pernah di-push** |
+
+**1. Build.** Commit dulu perubahan Anda, karena tag diambil dari hash commit terakhir:
+
+```bash
+TAG=$(git rev-parse --short HEAD)
+
+for t in api worker tools; do
+  docker build -f deployments/Dockerfile --target $t -t payment-aggregator-$t:$TAG . || break
+done
+```
+
+Untuk satu image saja, misalnya `api`:
+
+```bash
+docker build -f deployments/Dockerfile --target api -t payment-aggregator-api:$TAG .
+```
+
+**2. Cek hasilnya.** Ukurannya harus mendekati tabel di atas:
+
+```bash
+docker images | grep payment-aggregator
+docker history payment-aggregator-api:$TAG   # ukuran per layer
+docker run --rm payment-aggregator-tools:$TAG   # harus mencetak "usage: migrate up | down | ..."
+```
+
+**3. Jalankan di lokal.** `api` dan `worker` butuh PostgreSQL, Redis, NATS, dan kredensial vendor, jadi jalankan lewat compose. Perintah ini membangun image sendiri dengan tag `latest`, lalu menjalankan migrasi:
+
+```bash
+make up
+curl http://localhost:8080/readyz
+```
+
+**4. Push ke registry.** Ganti `REGISTRY` dengan alamat registry Anda:
+
+```bash
+REGISTRY=registry.example.com/payment-aggregator
+docker login registry.example.com
+
+for t in api worker tools; do
+  docker tag payment-aggregator-$t:$TAG $REGISTRY/$t:$TAG
+  docker push $REGISTRY/$t:$TAG
+done
+```
+
+Saat deploy, jalankan image `tools` dengan argumen `up` (migrasi database) sebelum `api` dan `worker`.
+
+Binary dikompilasi untuk `linux/amd64` (`GOARCH=amd64` di Dockerfile). Di mesin ARM (misalnya Apple Silicon), tambahkan `--platform linux/amd64` ke perintah `docker build`.
+
+> Kalau `docker images` menunjukkan `payment-aggregator-api` berukuran ratusan MB, image itu berasal dari `make up-dev`. Mode dev menimpa target menjadi `dev`, sehingga image berisi seluruh toolchain Go. Build ulang dengan `--target api` sebelum push.
+
+#### Kenapa image-nya sudah kecil
+
+Dockerfile sudah memakai teknik-teknik berikut. Pertahankan semuanya saat mengubah Dockerfile:
+
+1. **Multi-stage build.** Kompilasi dilakukan di stage `builder` (`golang:1.23-alpine`, ~370 MB). Image akhir hanya menyalin binary hasilnya, sehingga compiler, source code, dan module cache tidak ikut terbawa.
+2. **Binary statis.** `CGO_ENABLED=0` menghasilkan binary yang tidak butuh libc, jadi bisa jalan di base image tanpa OS.
+3. **Strip simbol debug.** `-ldflags="-s -w"` membuang tabel simbol dan DWARF (binary `api` turun dari ~49 MB menjadi ~35 MB, sebelum teknik nomor 7). `-trimpath` membuang path lokal dari binary.
+4. **Base image distroless.** `gcr.io/distroless/static-debian12:nonroot` hanya ~2 MB: CA certificates, `/etc/passwd`, user non-root, tanpa shell dan tanpa package manager. Selain kecil, permukaan serangannya juga minimal.
+5. **Satu image per proses.** `api`, `worker`, dan `tools` adalah target terpisah, jadi tiap image hanya membawa binary-nya sendiri.
+6. **`.dockerignore`.** File [.dockerignore](.dockerignore) mencegah `.git`, `tmp/`, `.env`, `secrets/`, dan `*.pem` ikut terkirim sebagai konteks build. Tanpa file ini, `COPY . .` mengirim ratusan MB dan menyimpan rahasia di cache layer stage `builder`.
+
+7. **Matikan inlining khusus `iasm`.** `-gcflags="github.com/cloudwego/iasm/...=-l"` mengecilkan tabel instruksi assembler JIT milik sonic: binary `api` turun dari ~35 MB menjadi ~26 MB. Package lain tidak terpengaruh, dan benchmark JSON menunjukkan kecepatan yang sama.
+
+> Di Docker dengan containerd image store, `docker images` menjumlahkan ukuran terkompresi **dan** hasil ekstraknya. Image `api` yang tertulis ~40 MB sebenarnya ~29 MB setelah diekstrak. Bandingkan image hanya dengan cara ukur yang sama.
+
+Isi terbesar image `api` adalah binary-nya sendiri (~26 MB); base distroless hanya ~2 MB dan sudah membawa CA certificates serta zoneinfo, jadi keduanya tidak perlu disalin lagi. Artinya, pengecilan selanjutnya harus menyasar **binary**, bukan base image.
+
+#### Opsi untuk memperkecil lebih jauh
+
+Opsi berikut **belum** diterapkan karena masing-masing punya konsekuensi. Angka diukur pada binary `api`:
+
+| Opsi | Penghematan | Konsekuensi |
+| :--- | :--- | :--- |
+| Kompres binary dengan **UPX** (`upx --best`) | 35 MB → 10 MB (diukur sebelum teknik nomor 7) | Startup sedikit lebih lambat karena binary didekompresi ke RAM; memori tidak bisa dibagi antar proses; sebagian security scanner menandai binary UPX. Paling berguna kalau ukuran pull sangat krusial (edge, bandwidth terbatas). |
+| Ganti `bytedance/sonic` dengan `encoding/json` | Belum diukur ulang; sebagian besar sudah didapat dari teknik nomor 7 | Encode/decode JSON lebih lambat. Sonic sengaja dipakai untuk throughput tinggi di Fiber dan handler. Lakukan benchmark/loadtest dulu sebelum mengganti. |
+| Base `scratch` alih-alih distroless | ~2 MB | Harus menyalin CA certificates sendiri dan memakai `USER 65532:65532`. Penghematannya kecil, tidak sebanding. |
+
+Contoh langkah UPX di stage `builder`:
+
+```dockerfile
+RUN apk add --no-cache upx && upx --best /out/api /out/worker
+```
+
+Yang **jangan** dilakukan karena justru membesarkan image: memakai `alpine`/`debian` sebagai runtime (menambah shell dan paket, 5–80 MB), menyalin seluruh `/src` ke image akhir, atau push image target `dev`.
 
 ---
 
@@ -274,6 +375,24 @@ Mock menolak request yang tidak memuat semua field wajib di dokumentasi DOKU.
 - Mandiri, tanpa dashboard: `http://127.0.0.1:8090/__mock/simulator`.
 
 Keduanya menampilkan daftar QRIS, QR-nya, dan tombol **Bayar** atau **Gagal**. Mock hanya mengubah status di sisi DOKU. Aggregator mengetahui perubahan itu saat worker melakukan reconciliation, lalu worker mengirim callback ke merchant. Tunggu sampai reconciliation berjalan.
+
+### Cek Memory Leak, Latency & Spike
+
+```bash
+make perf                    # spike test, sekitar 3-4 menit (run pertama lebih lama)
+make perf-soak MINUTES=30    # beban konstan, untuk memburu leak yang lambat
+```
+
+Keduanya menjalankan [test/perf/perf_check.sh](test/perf/perf_check.sh): stack sementara dengan mock DOKU di network Docker tanpa port host dan tanpa internet, sehingga database dan container development tidak tersentuh. Yang dibutuhkan hanya Docker, `jq`, dan `openssl`.
+
+Urutannya: pemanasan, baseline, beban, snapshot, siklus beban kedua, snapshot akhir. Hasilnya tabel PASS / WARN / FAIL, dan exit code 1 jika ada FAIL. Cara membaca heap dan goroutine:
+
+- **FAIL:** naik lagi di siklus kedua, indikasi leak.
+- **WARN:** naik lalu berhenti, biasanya pool atau buffer. Pastikan dengan `make perf-soak`.
+
+Opsi lewat environment: `PEAK_VUS=300` (puncak VU, bawaan 150), `KEEP=1` (simpan profil pprof di `/tmp/perf-check/`), `SKIP_RACE=1` (lewati `go test -race`). Cache Go disimpan di volume `pa-perf-gocache`; hapus dengan `docker volume rm pa-perf-gocache`.
+
+Di Claude Code, jalankan `/perf-check`.
 
 ---
 

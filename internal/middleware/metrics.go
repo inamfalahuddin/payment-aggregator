@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"payment-aggregator/internal/observability"
@@ -19,8 +20,11 @@ func Metrics(m *observability.Metrics) fiber.Handler {
 		status := c.Response().StatusCode()
 		path := c.Route().Path
 		if path == "" {
-			path = c.Path()
+			path = strings.Clone(c.Path())
 		}
+		// Prometheus keeps label values forever, but Fiber's strings point into a
+		// buffer the next request reuses. Without a copy the stored labels change.
+		method := strings.Clone(c.Method())
 
 		errCat := "none"
 		if status >= 500 {
@@ -29,8 +33,8 @@ func Metrics(m *observability.Metrics) fiber.Handler {
 			errCat = "merchant_client"
 		}
 
-		m.HTTPRequestsTotal.WithLabelValues(c.Method(), path, strconv.Itoa(status), errCat).Inc()
-		m.HTTPRequestDuration.WithLabelValues(c.Method(), path).Observe(time.Since(start).Seconds())
+		m.HTTPRequestsTotal.WithLabelValues(method, path, strconv.Itoa(status), errCat).Inc()
+		m.HTTPRequestDuration.WithLabelValues(method, path).Observe(time.Since(start).Seconds())
 		return err
 	}
 }

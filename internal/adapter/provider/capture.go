@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"time"
 
 	"payment-aggregator/internal/domain"
 )
@@ -12,6 +13,10 @@ import (
 // maxCapturedBody caps how much of a vendor body is kept for the log. The
 // vendor's full body still reaches the adapter.
 const maxCapturedBody = 1 << 20
+
+// IdleConnTimeout closes vendor connections left idle after a traffic spike. Each one
+// holds two goroutines and a socket. Every vendor client uses it for its transport.
+const IdleConnTimeout = 30 * time.Second
 
 // CaptureTransport records the raw request and response of each call into the
 // domain.VendorHTTPExchange carried by the request context. Calls without a

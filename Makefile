@@ -1,4 +1,4 @@
-.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build migrate migrate-status migrate-down seed mock-keys up-mock down-mock simulator
+.PHONY: up up-dev up-obs down down-dev logs test test-integration lint loadtest build migrate migrate-status migrate-down seed mock-keys up-mock up-dev-mock down-mock simulator perf perf-soak
 
 up:
 	docker compose up -d --build
@@ -17,6 +17,14 @@ down-dev:
 
 logs:
 	docker compose logs -f api worker
+
+# Leak, latency and spike check on a throwaway stack (test/perf/perf_check.sh).
+perf:
+	test/perf/perf_check.sh
+
+# Slow leaks: make perf-soak MINUTES=30
+perf-soak:
+	test/perf/perf_check.sh soak $(or $(MINUTES),10)
 
 build:
 	go build ./...
@@ -59,6 +67,10 @@ mock-keys: .mock/doku/doku_qris_public.pem
 
 up-mock: mock-keys
 	docker compose -f docker-compose.yml -f docker-compose.mock.yml up -d --build
+
+# Live reload against the DOKU mock: no real vendor credentials needed.
+up-dev-mock: mock-keys
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.mock.yml up -d --build
 
 down-mock:
 	docker compose -f docker-compose.yml -f docker-compose.mock.yml down

@@ -32,7 +32,7 @@ func NewClient(baseURL, clientID, secretKey string, timeout time.Duration, maxId
 			Transport: vendor.CaptureTransport{Base: &http.Transport{
 				MaxIdleConns:        maxIdleConns * 2,
 				MaxIdleConnsPerHost: maxIdleConns,
-				IdleConnTimeout:     90 * time.Second,
+				IdleConnTimeout:     vendor.IdleConnTimeout,
 				TLSHandshakeTimeout: 3 * time.Second,
 			}},
 		},

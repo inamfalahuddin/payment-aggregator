@@ -82,7 +82,7 @@ func NewClient(s Settings) *Client {
 			Transport: vendor.CaptureTransport{Base: &http.Transport{
 				MaxIdleConns:        s.MaxIdleConns * 2,
 				MaxIdleConnsPerHost: s.MaxIdleConns,
-				IdleConnTimeout:     90 * time.Second,
+				IdleConnTimeout:     vendor.IdleConnTimeout,
 				TLSHandshakeTimeout: 3 * time.Second,
 			}},
 		},

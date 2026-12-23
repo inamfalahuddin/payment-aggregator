@@ -1,0 +1,35 @@
+# Keep the build context small and free of secrets.
+# The Dockerfile only needs: go.mod, go.sum, cmd/, internal/, web/, migrations/, .config.toml
+
+# VCS, local build output, editor/agent files
+.git
+.gitignore
+tmp
+coverage.out
+**/*.test
+.claude
+.specify
+.vscode
+.idea
+
+# Secrets and local environment: must never reach the image or its build cache
+.env
+.env.*
+secrets
+.mock
+**/*.pem
+
+# Docs, specs, reports, tests: not needed to compile the binaries
+*.md
+docs
+specs
+reports
+superpowers
+test
+monitoring-ui
+
+# Compose files and local tooling config
+docker-compose*.yml
+.air*.toml
+.mcp.json
+Makefile
